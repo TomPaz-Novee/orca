@@ -289,6 +289,7 @@ describe('sweepDeletedWorkspaceChatHistory with Codex rollouts', () => {
       // Switching to "Keep old history" during Codex's async reference refresh must still block unlink.
       const afterRefresh = write(join(system, ...DATED, NAME('9')), rollout(gone, [gone]))
       let allowBeforeRefresh = true
+      let refreshed = false
       const afterRefreshRun = await sweepDeletedWorkspaceChatHistory({
         store,
         now: NOW,
@@ -305,10 +306,11 @@ describe('sweepDeletedWorkspaceChatHistory with Codex rollouts', () => {
             {
               prepare: async () => true,
               refresh: async () => {
+                refreshed = true
                 allowBeforeRefresh = false
                 return true
               },
-              refreshBlocked: async () => true,
+              refreshBlocked: async () => false,
               isReferenced: async () => false,
               forget: async () => null,
               save: async () => undefined
@@ -316,6 +318,7 @@ describe('sweepDeletedWorkspaceChatHistory with Codex rollouts', () => {
             stillGone
           )
       })
+      expect(refreshed).toBe(true)
       expect(exists(afterRefresh)).toBe(true)
       expect(afterRefreshRun.transcripts.deleted).toBe(0)
 
