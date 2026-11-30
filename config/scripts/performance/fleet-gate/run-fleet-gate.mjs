@@ -438,6 +438,28 @@ async function measureOnce({ arm, sha, buildDir, seedDir, options, runDir, outDi
         )
       }
       const rendererSnapshot = await renderer.snapshot()
+      if (name === 'idle') {
+        const portScan = await page
+          .evaluate(() => window.api.workspacePorts.scan())
+          .catch((error) => ({ error: String(error) }))
+        console.log(
+          `[port-set] ${label} ${name}: ${JSON.stringify(
+            'ports' in portScan
+              ? {
+                  platform: portScan.platform,
+                  unavailableReason: portScan.unavailableReason ?? null,
+                  ports: portScan.ports.map((p) => ({
+                    bindHost: p.bindHost,
+                    port: p.port,
+                    kind: p.kind,
+                    processName: p.processName ?? null,
+                    owner: p.owner?.worktreeId ?? null
+                  }))
+                }
+              : portScan
+          )}`
+        )
+      }
       // After the snapshot, so a scenario's cleanup (e.g. typing's backspaces) is never measured or counted.
       await driven.cleanup?.()
       const ptyWrites = main.inByChannel['pty:write']?.n ?? 0
