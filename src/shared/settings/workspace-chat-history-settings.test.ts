@@ -30,3 +30,34 @@ it('keeps the parts a whole-settings write names, and follows an older client’
   )
   expect(chatHistoryDeletionUpdates(orcaOnly, {})).toEqual({})
 })
+
+it('records a cutoff when transcript deletion turns on and clears it only on explicit backfill or off', () => {
+  const turnedOnAt = 1_700_000_000_000
+  const enabled = chatHistoryDeletionUpdates(
+    orcaOnly,
+    { deleteAgentTranscriptsWithWorkspace: true },
+    turnedOnAt
+  )
+  expect(enabled).toEqual({
+    deleteOrcaChatsWithWorkspace: true,
+    deleteAgentTranscriptsWithWorkspace: true,
+    deleteAgentTranscriptsSince: turnedOnAt,
+    deleteChatHistoryWithWorkspace: true
+  })
+  // Explicit backfill clears the cutoff to 0.
+  expect(chatHistoryDeletionUpdates(enabled, { deleteAgentTranscriptsSince: 0 })).toEqual({
+    deleteOrcaChatsWithWorkspace: true,
+    deleteAgentTranscriptsWithWorkspace: true,
+    deleteAgentTranscriptsSince: 0,
+    deleteChatHistoryWithWorkspace: true
+  })
+  // Turning off clears the cutoff so a later re-enable gets a fresh cutoff.
+  expect(
+    chatHistoryDeletionUpdates(enabled, { deleteAgentTranscriptsWithWorkspace: false })
+  ).toEqual({
+    deleteOrcaChatsWithWorkspace: true,
+    deleteAgentTranscriptsWithWorkspace: false,
+    deleteAgentTranscriptsSince: 0,
+    deleteChatHistoryWithWorkspace: false
+  })
+})

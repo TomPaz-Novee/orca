@@ -60,7 +60,7 @@ export function useServerSettingValue<T>(args: {
 }): {
   setting: HostSetting<T>
   /** `shown` displays at once, so a second edit builds on it (list rows derive the next value). */
-  update: (updates: Record<string, unknown>, shown?: T) => Promise<void>
+  update: (updates: Record<string, unknown>, shown?: T) => Promise<boolean>
   retry: () => void
 } {
   const { environmentId, read, updateFailedMessage } = args
@@ -129,7 +129,7 @@ export function useServerSettingValue<T>(args: {
     retry,
     update: async (updates, shown) => {
       if (!environmentId) {
-        return
+        return false
       }
       const written = ++generation.current
       if (shown !== undefined) {
@@ -145,6 +145,7 @@ export function useServerSettingValue<T>(args: {
         if (written === generation.current) {
           settle(environmentId, result.settings)
         }
+        return true
       } catch (error) {
         // Text rows write per keystroke; one toast per host.
         toast.error(updateFailedMessage, {
@@ -160,6 +161,7 @@ export function useServerSettingValue<T>(args: {
           },
           () => {}
         )
+        return false
       }
     }
   }
@@ -186,7 +188,7 @@ export function useHostSetting<K extends HostOwnedSettingKey>(args: {
   updateFailedMessage: string
 }): {
   setting: HostSetting<HostOwnedSettings[K]>
-  update: (value: HostOwnedSettings[K]) => Promise<void>
+  update: (value: HostOwnedSettings[K]) => Promise<boolean>
 } {
   const { owner, settingKey, localSettings, updateLocalSettings, updateFailedMessage } = args
   const environmentId = owner.kind === 'environment' ? owner.environmentId : null
@@ -202,8 +204,10 @@ export function useHostSetting<K extends HostOwnedSettingKey>(args: {
       update: async (value) => {
         try {
           await updateLocalSettings({ [settingKey]: value })
+          return true
         } catch (error) {
           toast.error(updateFailedMessage, { description: errorMessage(error) })
+          return false
         }
       }
     }

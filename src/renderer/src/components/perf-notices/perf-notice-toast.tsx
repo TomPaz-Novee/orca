@@ -6,6 +6,7 @@ import { useAppStore } from '@/store/index'
 import { TRAILING_ACTIONS_CLASS_NAMES } from '@/components/ui/sonner'
 import { getEffectiveBrowserMemorySaverHours } from '../../../../shared/browser/guest-lifecycle/browser-memory-saver'
 import { withPerfNoticeOff } from '../../../../shared/perf-notices/perf-notice-settings'
+import { errorMessage } from '../../../../shared/errors/error-message'
 import { formatBytes } from '../../../../shared/text/format-bytes'
 import { requestDeleteAgentHistoryTurnOn } from '../settings/agents/behavior/delete-agent-history-turn-on-request'
 import { recordPerfNoticeShown, snoozePerfNotice } from './perf-notice-ledger'
@@ -102,11 +103,28 @@ function copyFor(notice: PerfNotice): Copy {
         action: {
           label: translate('perfNotices.codexHistory.turnOn', 'Turn on'),
           onClick: () => {
-            const { openSettingsTarget, openSettingsPage } = useAppStore.getState()
-            // Why: the setting deletes chats for good, so its own confirmation asks before it turns on.
-            requestDeleteAgentHistoryTurnOn()
-            openSettingsTarget({ pane: 'agents', repoId: null, hostScope: { kind: 'local' } })
-            openSettingsPage()
+            const { openSettingsTarget, openSettingsPage, updateSettingsOrThrow } =
+              useAppStore.getState()
+            void updateSettingsOrThrow({ deleteAgentTranscriptsWithWorkspace: true }).then(
+              () => {
+                // Why: turning on applies from now on; Settings then asks whether to also delete old history.
+                requestDeleteAgentHistoryTurnOn({
+                  bytes: notice.bytes,
+                  complete: notice.complete
+                })
+                openSettingsTarget({ pane: 'agents', repoId: null, hostScope: { kind: 'local' } })
+                openSettingsPage()
+              },
+              (error: unknown) => {
+                toast.error(
+                  translate(
+                    'perfNotices.codexHistory.turnOnFailed',
+                    "Couldn't turn on the setting."
+                  ),
+                  { description: errorMessage(error) }
+                )
+              }
+            )
           }
         }
       }

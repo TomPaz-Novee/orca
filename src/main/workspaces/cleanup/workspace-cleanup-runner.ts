@@ -70,6 +70,7 @@ export class WorkspaceCleanupRunner {
   private nextTrigger: WorkspaceCleanupRunTrigger | null = null
   private enabledRules = new Set<string>()
   private chatHistoryParts: ReadonlySet<string> = new Set()
+  private chatHistoryImmediateParts: ReadonlySet<string> = new Set()
   private unsubscribe: (() => void) | null = null
   private readonly abort = new AbortController()
 
@@ -86,14 +87,14 @@ export class WorkspaceCleanupRunner {
     }
     this.enabledRules = listEnabledWorkspaceCleanupRules(this.deps.store)
     this.chatHistoryParts = this.chatHistory.enabledParts()
+    this.chatHistoryImmediateParts = this.chatHistory.immediateSweepParts()
     this.unsubscribe = this.deps.runtime.onClientEvent(
       (event) => {
         if (
           event.type === 'reposChanged' ||
           (event.type === 'settingsChanged' &&
             (event.keys.includes('workspaceCleanupPolicy') ||
-              event.keys.includes('deleteAgentTranscriptsWithWorkspace') ||
-              event.keys.includes('deleteOrcaChatsWithWorkspace')))
+              this.chatHistory.affectsSettingsKeys(event.keys)))
         ) {
           this.noteRulesChanged()
         }
@@ -216,12 +217,13 @@ export class WorkspaceCleanupRunner {
 
   private noteRulesChanged(): void {
     const previous = this.enabledRules
-    const chatHistoryWasOn = this.chatHistoryParts
+    const chatHistoryImmediateWasOn = this.chatHistoryImmediateParts
     this.enabledRules = listEnabledWorkspaceCleanupRules(this.deps.store)
     this.chatHistoryParts = this.chatHistory.enabledParts()
+    this.chatHistoryImmediateParts = this.chatHistory.immediateSweepParts()
     if (
       [...this.enabledRules].some((rule) => !previous.has(rule)) ||
-      [...this.chatHistoryParts].some((part) => !chatHistoryWasOn.has(part))
+      [...this.chatHistoryImmediateParts].some((part) => !chatHistoryImmediateWasOn.has(part))
     ) {
       this.schedule(SETTINGS_DEBOUNCE_MS, 'settings')
     }

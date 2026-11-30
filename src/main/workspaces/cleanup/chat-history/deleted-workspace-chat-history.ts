@@ -68,6 +68,8 @@ export type ChatHistorySweepDeps = {
   ) => Promise<ChatHistorySweepResult>
   /** Claude Code and Codex transcripts; read before each deletion, as the user may turn it off mid-scan. */
   isEnabled: () => boolean
+  /** Transcripts modified before this epoch ms are kept (setting turned on without backfill). */
+  minTranscriptModifiedAt?: () => number | undefined
   /** Orca's own chats, under their own setting; absent means off. */
   isOrcaChatsEnabled?: () => boolean
 }
@@ -79,7 +81,7 @@ export type ChatHistorySweepDeps = {
  */
 const SWEPT_AGENTS: ReadonlySet<AiVaultAgent> = new Set(['claude', 'codex'])
 
-function isSweepableSession(session: SweptSession, now: number): boolean {
+function isSweepableSession(session: SweptSession, now: number, minModifiedAt?: number): boolean {
   const modifiedAt = Date.parse(session.modifiedAt)
   return (
     normalizeExecutionHostId(session.executionHostId) === LOCAL_EXECUTION_HOST_ID &&
@@ -88,7 +90,8 @@ function isSweepableSession(session: SweptSession, now: number): boolean {
     !parseWslUncPath(session.filePath) &&
     // Recently written history may belong to a workspace still in use or being recreated.
     Number.isFinite(modifiedAt) &&
-    now - modifiedAt >= WORKSPACE_CLEANUP_RULE_GRACE_MS
+    now - modifiedAt >= WORKSPACE_CLEANUP_RULE_GRACE_MS &&
+    (minModifiedAt === undefined || modifiedAt >= minModifiedAt)
   )
 }
 
@@ -127,11 +130,12 @@ export async function sweepDeletedWorkspaceChatHistory(
   }
   const scope = { ...deps, listed, parentIds: parents.ids }
   const sessions = deps.isEnabled() ? await listInScope(deps, parents.scopePaths) : []
+  const minTranscriptModifiedAt = deps.minTranscriptModifiedAt?.()
   const transcripts = await sweepGoneWorkspaceFolderGroups(
     scope,
     // The recorded cwd only: cached scope aliases can describe an earlier symlink target.
     sessions.flatMap((session) =>
-      session.cwd && isSweepableSession(session, deps.now)
+      session.cwd && isSweepableSession(session, deps.now, minTranscriptModifiedAt)
         ? [{ path: session.cwd, chat: { agent: session.agent, filePath: session.filePath } }]
         : []
     ),
@@ -215,6 +219,10 @@ export function deleteChatHistoryOfDeletedWorkspaces(
     forgetNativeChats: forgetHostNativeChats,
     isEnabled: () =>
       !onlyOrcaChats && store.getSettings().deleteAgentTranscriptsWithWorkspace === true,
+    minTranscriptModifiedAt: () => {
+      const since = store.getSettings().deleteAgentTranscriptsSince
+      return typeof since === 'number' && since > 0 ? since : undefined
+    },
     isOrcaChatsEnabled: () => store.getSettings().deleteOrcaChatsWithWorkspace === true
   }).finally(async () => {
     await references.save()

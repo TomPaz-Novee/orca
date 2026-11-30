@@ -1,4 +1,5 @@
 import {
+  agentHistoryBackfillPromptOutcomeSchema,
   perfNoticeOutcomeSchema,
   perfNoticeShownSchema
 } from './schemas/telemetry-perf-notice-event-schemas'
@@ -284,6 +285,7 @@ export const eventSchemas = {
 
   perf_notice_shown: perfNoticeShownSchema,
   perf_notice_outcome: perfNoticeOutcomeSchema,
+  agent_history_backfill_prompt_outcome: agentHistoryBackfillPromptOutcomeSchema,
 
   ...browserExtensionsEventSchemas
 } as const

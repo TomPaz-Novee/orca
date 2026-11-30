@@ -4,6 +4,8 @@ export type WorkspaceChatHistorySettings = {
   deleteOrcaChatsWithWorkspace?: boolean
   /** Claude Code and Codex transcripts. */
   deleteAgentTranscriptsWithWorkspace?: boolean
+  /** Epoch ms cutoff when transcripts deletion was turned on without backfill; 0 or absent sweeps all. */
+  deleteAgentTranscriptsSince?: number
   /** The older combined switch, which older builds and hosts read: kept true only while both are on. */
   deleteChatHistoryWithWorkspace?: boolean
 }
@@ -11,17 +13,21 @@ export type WorkspaceChatHistorySettings = {
 /**
  * The writes one settings update implies: an older client's combined switch sets both parts, and
  * the combined switch always mirrors "both on", so an older build never deletes what one part keeps.
+ * Turning transcript deletion on defaults to workspaces deleted from now on (`deleteAgentTranscriptsSince`)
+ * until the user explicitly confirms deleting older history (`deleteAgentTranscriptsSince: 0`).
  * A write naming both parts and their mirror (a whole-settings write) keeps the parts as given.
  */
 export function chatHistoryDeletionUpdates(
   current: WorkspaceChatHistorySettings,
-  updates: WorkspaceChatHistorySettings
+  updates: WorkspaceChatHistorySettings,
+  now: number = Date.now()
 ): WorkspaceChatHistorySettings {
   const names = (key: keyof WorkspaceChatHistorySettings): boolean => key in updates
   if (
     !names('deleteChatHistoryWithWorkspace') &&
     !names('deleteOrcaChatsWithWorkspace') &&
-    !names('deleteAgentTranscriptsWithWorkspace')
+    !names('deleteAgentTranscriptsWithWorkspace') &&
+    !names('deleteAgentTranscriptsSince')
   ) {
     return {}
   }
@@ -36,13 +42,31 @@ export function chatHistoryDeletionUpdates(
   const both = legacy ? updates.deleteChatHistoryWithWorkspace === true : undefined
   const orca =
     both ?? (updates.deleteOrcaChatsWithWorkspace ?? current.deleteOrcaChatsWithWorkspace) === true
+  const wasTranscriptsOn = current.deleteAgentTranscriptsWithWorkspace === true
   const transcripts =
     both ??
     (updates.deleteAgentTranscriptsWithWorkspace ?? current.deleteAgentTranscriptsWithWorkspace) ===
       true
+  let since: number | undefined
+  if (!transcripts) {
+    if (
+      (current.deleteAgentTranscriptsSince !== undefined &&
+        current.deleteAgentTranscriptsSince !== 0) ||
+      names('deleteAgentTranscriptsSince')
+    ) {
+      since = 0
+    }
+  } else if (names('deleteAgentTranscriptsSince')) {
+    since = updates.deleteAgentTranscriptsSince
+  } else if (!wasTranscriptsOn && !legacy) {
+    since = now
+  } else if (current.deleteAgentTranscriptsSince !== undefined) {
+    since = current.deleteAgentTranscriptsSince
+  }
   return {
     deleteOrcaChatsWithWorkspace: orca,
     deleteAgentTranscriptsWithWorkspace: transcripts,
+    ...(since !== undefined ? { deleteAgentTranscriptsSince: since } : {}),
     deleteChatHistoryWithWorkspace: orca && transcripts
   }
 }

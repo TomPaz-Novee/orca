@@ -215,6 +215,30 @@ describe('sweepDeletedWorkspaceChatHistory with Codex rollouts', () => {
       })
       expect(exists(lockless)).toBe(true)
       expect(locklessRun.transcripts).toEqual({ deleted: 0, failed: 0, freedBytes: 0 })
+
+      // A cutoff keeps transcripts modified before the setting was turned on without backfill.
+      mkdirSync(join(account, 'thread-writer-locks'), { recursive: true })
+      const older = write(join(system, ...DATED, NAME('6')), rollout(gone, [gone]))
+      const newer = write(join(system, ...DATED, NAME('7')), rollout(gone, [gone]))
+      const cutoff = WRITTEN.getTime() + 1_000
+      const cutoffRun = await sweepDeletedWorkspaceChatHistory({
+        store,
+        now: NOW,
+        listSessions: async () => [
+          { ...listed[0], filePath: older, modifiedAt: WRITTEN.toISOString() },
+          { ...listed[0], filePath: newer, modifiedAt: new Date(cutoff + 1_000).toISOString() }
+        ],
+        isEnabled: () => true,
+        minTranscriptModifiedAt: () => cutoff,
+        deleteSessions: (targets, shouldDelete) =>
+          deleteCodexRolloutsPermanently(targets, shouldDelete, async () => ({
+            homes,
+            protectedRoots: []
+          }))
+      })
+      expect(exists(older)).toBe(true)
+      expect(exists(newer)).toBe(false)
+      expect(cutoffRun.transcripts.deleted).toBe(1)
     }
   )
 })

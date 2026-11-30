@@ -24296,6 +24296,12 @@
           "orcaConfirmDescription": "Orca will delete its chats from workspaces that no longer exist, including ones deleted before today. Chats from workspaces you still have are kept. Deleted chats can't be recovered.",
           "cliConfirmTitle": "Delete Claude Code and Codex history from deleted workspaces?",
           "cliConfirmDescription": "Orca will delete Claude Code and Codex chats from workspaces that no longer exist, including ones deleted before today. Chats from workspaces you still have are kept. Deleted chats can't be recovered.",
+          "backfillTitle": "Delete old history from already-deleted workspaces?",
+          "backfillDescription": "This setting now applies to workspaces you delete from now on. You can also delete old Claude Code and Codex chats from workspaces that were already deleted. Chats from workspaces you still have are kept. Deleted chats can't be recovered.",
+          "backfillDescriptionWithSize": "This setting now applies to workspaces you delete from now on. You can also delete old Claude Code and Codex chats from workspaces that were already deleted (up to {{size}} of Codex history on {{host}}). Chats from workspaces you still have are kept. Deleted chats can't be recovered.",
+          "backfillDescriptionWithSizeAtLeast": "This setting now applies to workspaces you delete from now on. You can also delete old Claude Code and Codex chats from workspaces that were already deleted (Codex history currently uses {{size}}+ on {{host}}). Chats from workspaces you still have are kept. Deleted chats can't be recovered.",
+          "keepOldHistory": "Keep old history",
+          "deleteOldHistory": "Delete old history",
           "cliTitle": "Delete Claude Code and Codex history when a workspace is deleted",
           "cliDescription": "Claude Code and Codex transcripts from deleted workspaces are removed automatically to free disk space. They can't be recovered.",
           "orcaTitle": "Delete Orca chats when a workspace is deleted",
@@ -31567,7 +31573,8 @@
     "codexHistory": {
       "title": "Free up space from Codex history",
       "description": "Codex chat history uses {{size}}. Turn on \"Delete Claude Code and Codex history when a workspace is deleted\" to free it as you remove workspaces.",
-      "turnOn": "Turn on"
+      "turnOn": "Turn on",
+      "turnOnFailed": "Couldn't turn on the setting."
     }
   },
   "ui": {

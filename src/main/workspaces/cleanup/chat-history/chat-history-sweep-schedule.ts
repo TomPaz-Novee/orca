@@ -41,6 +41,16 @@ export class ChatHistorySweepSchedule {
     signal.addEventListener('abort', () => this.leaveSkipped([]), { once: true })
   }
 
+  /** Whether a settings change touches any chat-history deletion setting. */
+  affectsSettingsKeys(keys: readonly string[]): boolean {
+    return keys.some(
+      (key) =>
+        key === 'deleteAgentTranscriptsWithWorkspace' ||
+        key === 'deleteAgentTranscriptsSince' ||
+        key === 'deleteOrcaChatsWithWorkspace'
+    )
+  }
+
   /** Which parts are on: turning on another part sweeps again, even while one already was. */
   enabledParts(): ReadonlySet<'orca-chats' | 'transcripts'> {
     const settings = this.store.getSettings()
@@ -49,6 +59,25 @@ export class ChatHistorySweepSchedule {
       parts.add('orca-chats')
     }
     if (settings.deleteAgentTranscriptsWithWorkspace === true) {
+      parts.add('transcripts')
+    }
+    return parts
+  }
+
+  /** Parts eligible for an immediate settings-triggered sweep (transcripts only when backfill is allowed). */
+  immediateSweepParts(): ReadonlySet<'orca-chats' | 'transcripts'> {
+    const settings = this.store.getSettings()
+    const parts = new Set<'orca-chats' | 'transcripts'>()
+    if (settings.deleteOrcaChatsWithWorkspace === true) {
+      parts.add('orca-chats')
+    }
+    if (
+      settings.deleteAgentTranscriptsWithWorkspace === true &&
+      !(
+        typeof settings.deleteAgentTranscriptsSince === 'number' &&
+        settings.deleteAgentTranscriptsSince > 0
+      )
+    ) {
       parts.add('transcripts')
     }
     return parts
