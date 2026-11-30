@@ -199,15 +199,15 @@ export function createPurgeStaleRuntimeHostState(
               }
             }
           }
-          // Why: bare-id state follows an exact survivor unless the restored-session partition proves it belonged to the removed host.
-          for (const rows of [
+          const survivingRows = [
             ...Object.values(worktreeDrop.rowsByRepo),
             ...Object.values(detectedDrop.rowsByRepo)
-          ]) {
-            for (const row of rows) {
-              if (!sessionWorktreeIdsOwnedByRemovedHosts.has(row.id)) {
-                removedWorktreeIds.delete(row.id)
-              }
+          ].flat()
+          // Why: bare-id state follows an exact survivor unless the restored-session partition proves it belonged to the removed host.
+          const survivingWorktreeIds = new Set(survivingRows.map((row) => row.id))
+          for (const id of survivingWorktreeIds) {
+            if (!sessionWorktreeIdsOwnedByRemovedHosts.has(id)) {
+              removedWorktreeIds.delete(id)
             }
           }
           const purgeTargets = [...removedWorktreeIds].flatMap((worktreeId) => {
@@ -217,7 +217,7 @@ export function createPurgeStaleRuntimeHostState(
           // Why full: survivor ids were dropped above unless the session partition proves the bare-id state is the removed host's.
           const purgeState =
             purgeTargets.length > 0
-              ? buildFullWorktreePurgeState(s, purgeTargets, changedPaneKeys)
+              ? buildFullWorktreePurgeState(s, purgeTargets, changedPaneKeys, survivingWorktreeIds)
               : {}
           const visitPurgeTargets = [
             ...removedWorktreeTargets,

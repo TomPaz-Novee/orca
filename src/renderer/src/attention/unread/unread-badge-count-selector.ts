@@ -84,6 +84,7 @@ export function createUnreadBadgeCountSelector(): (state: AppState) => number {
   let ownedElsewhereBuckets = 0
   let worktreeCount = 0
   let keptParentCount = 0
+  let lastChildrenByParent: ReadonlyMap<string, readonly Worktree[]> | null = null
   let folderCount = 0
 
   return (state) => {
@@ -156,24 +157,29 @@ export function createUnreadBadgeCountSelector(): (state: AppState) => number {
         })
       }
     }
-    // Why only with hidden unread rows: the lineage walk exists for them alone. Lineage can change without a
-    // bucket write; host health cannot rerun it, as that write is hot.
+    // Why only with hidden unread rows: the lineage walk exists for them alone. Keying on the
+    // resolved children map picks up server revokes, identity changes, and folder-child updates
+    // while keeping unchanged health heartbeats off the walk.
     if (ownedElsewhereBuckets === 0) {
       keptParentCount = 0
-    } else if (
-      worktreesStale ||
-      previous?.worktreeLineageById !== state.worktreeLineageById ||
-      previous?.crossStoreLineageByStoreKey !== state.crossStoreLineageByStoreKey
-    ) {
-      const ownedElsewhere: Worktree[] = []
-      for (const cached of bucketCounts.values()) {
-        ownedElsewhere.push(...cached.ownedElsewhere)
-      }
-      keptParentCount = countUnreadParentsKeptByChildren(
-        ownedElsewhere,
-        selectSidebarChildrenByParentIdentity(state, state.runtimeStatusByEnvironmentId),
-        scopeOf()
+      lastChildrenByParent = null
+    } else {
+      const childrenByParent = selectSidebarChildrenByParentIdentity(
+        state,
+        state.runtimeStatusByEnvironmentId
       )
+      if (worktreesStale || childrenByParent !== lastChildrenByParent) {
+        lastChildrenByParent = childrenByParent
+        const ownedElsewhere: Worktree[] = []
+        for (const cached of bucketCounts.values()) {
+          ownedElsewhere.push(...cached.ownedElsewhere)
+        }
+        keptParentCount = countUnreadParentsKeptByChildren(
+          ownedElsewhere,
+          childrenByParent,
+          scopeOf()
+        )
+      }
     }
     previousState = state
     return worktreeCount + keptParentCount + folderCount

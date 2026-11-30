@@ -103,7 +103,8 @@ export function buildWorktreePurgeState(
 export function buildFullWorktreePurgeState(
   s: AppState,
   normalizedTargets: readonly WorktreePurgeTarget[],
-  changedPaneKeys?: Set<string>
+  changedPaneKeys?: Set<string>,
+  survivingWorktreeIds?: ReadonlySet<string>
 ): Partial<AppState> {
   const worktreeIdSet = new Set(normalizedTargets.map((target) => target.id))
   forgetDisplayedPanesForWorktrees(normalizedTargets.map(({ id }) => ({ id })))
@@ -170,16 +171,23 @@ export function buildFullWorktreePurgeState(
     ...omitSleepingAgentSessionsForWorktrees(tabPrefixedSleeping, worktreeIdSet)
   }
 
+  // Why host-scoped for survivors: a restored session on a removed host must not drop a surviving twin's live stamp.
+  const stampTargets = survivingWorktreeIds?.size
+    ? [
+        ...[...worktreeIdSet].filter((id) => !survivingWorktreeIds.has(id)).map((id) => ({ id })),
+        ...normalizedTargets.filter(
+          (target) => survivingWorktreeIds.has(target.id) && target.hostId !== undefined
+        )
+      ]
+    : [...worktreeIdSet].map((id) => ({ id }))
+
   const patch: Partial<AppState> = {
     editorBufferKeepRequest,
     ...removeWorkspaceUnreadState(
       s,
       [...worktreeIdSet].map((id) => ({ id }))
     ),
-    ...retireWorkspaceActivityStamps(
-      s,
-      [...worktreeIdSet].map((id) => ({ id }))
-    ),
+    ...retireWorkspaceActivityStamps(s, stampTargets),
     ...removeWorktreeLayout(s, {
       worktreeIds: worktreeIdSet,
       tabIds: doomed.doomedTabIds,
