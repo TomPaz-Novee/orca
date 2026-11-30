@@ -22928,7 +22928,6 @@
         "failed": "Başarısız"
       },
       "signInNotice": {
-        "signedIn": "Oturum açıldı. Yeniden gönderin.",
         "notSent": "Gönderilmedi: {{agent}} oturumu açık değil.",
         "notSignedIn": "{{agent}} oturumu açık değil.",
         "opensAntigravitySettings": "Ayarlar → Hesaplar → Antigravity bölümünü açar",
