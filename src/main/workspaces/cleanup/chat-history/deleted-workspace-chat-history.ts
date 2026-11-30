@@ -1,3 +1,4 @@
+import { basename } from 'node:path'
 import type { RuntimeStore } from '../../../runtime/construction/runtime-store-contract'
 import {
   AI_VAULT_SCOPE_PATHS_MAX_COUNT,
@@ -85,6 +86,11 @@ export type ChatHistorySweepDeps = {
  */
 const SWEPT_AGENTS: ReadonlySet<AiVaultAgent> = new Set(['claude', 'codex'])
 
+/** Normalizes a Codex rollout copy name (`.jsonl`, `.jsonl.zst`, `.jsonl.orca-legacy-copy.<n>`) to its base filename. */
+function codexRolloutLookupKey(filePath: string): string {
+  return basename(filePath).replace(/\.jsonl(?:\.zst|\.orca-legacy-copy\.\d+)?$/, '.jsonl')
+}
+
 function sweepableModifiedAt(session: SweptSession, now: number): number | null {
   const modifiedAt = Date.parse(session.modifiedAt)
   return normalizeExecutionHostId(session.executionHostId) === LOCAL_EXECUTION_HOST_ID &&
@@ -134,6 +140,7 @@ export async function sweepDeletedWorkspaceChatHistory(
   const scope = { ...deps, listed, parentIds: parents.ids }
   const sessions = deps.isEnabled() ? await listInScope(deps, parents.scopePaths) : []
   const modifiedAtByPath = new Map<string, number>()
+  const modifiedAtByCodexRollout = new Map<string, number>()
   const transcripts = await sweepGoneWorkspaceFolderGroups(
     scope,
     // The recorded cwd only: cached scope aliases can describe an earlier symlink target.
@@ -143,6 +150,14 @@ export async function sweepDeletedWorkspaceChatHistory(
         return []
       }
       modifiedAtByPath.set(session.filePath, modifiedAt)
+      if (session.agent === 'codex') {
+        const rolloutKey = codexRolloutLookupKey(session.filePath)
+        const previous = modifiedAtByCodexRollout.get(rolloutKey)
+        modifiedAtByCodexRollout.set(
+          rolloutKey,
+          previous === undefined ? modifiedAt : Math.min(previous, modifiedAt)
+        )
+      }
       return [{ path: session.cwd, chat: { agent: session.agent, filePath: session.filePath } }]
     }),
     // Reading one transcript can take a while, so each is checked right before its own removal:
@@ -152,13 +167,19 @@ export async function sweepDeletedWorkspaceChatHistory(
         if (!deps.isTranscriptAllowed) {
           return true
         }
-        const modifiedAt = modifiedAtByPath.get(target.filePath)
+        const modifiedAt =
+          modifiedAtByPath.get(target.filePath) ??
+          (target.agent === 'codex'
+            ? modifiedAtByCodexRollout.get(codexRolloutLookupKey(target.filePath))
+            : undefined)
         return modifiedAt !== undefined && deps.isTranscriptAllowed(key, modifiedAt)
       }
       const eligible = targets.filter(allowed)
       if (eligible.length === 0) {
         return Promise.resolve({ deleted: 0, failed: 0, freedBytes: 0 })
       }
+      const stillGoneAndAllowed = async (): Promise<boolean> =>
+        eligible.every(allowed) && (await stillGone())
       return deps.deleteSessions(
         eligible,
         async (target) =>
@@ -170,7 +191,7 @@ export async function sweepDeletedWorkspaceChatHistory(
           )(target.filePath, key, Date.now())) &&
           allowed(target) &&
           (await stillGone()),
-        stillGone
+        stillGoneAndAllowed
       )
     }
   )

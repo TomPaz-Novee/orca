@@ -285,6 +285,69 @@ describe('sweepDeletedWorkspaceChatHistory with Codex rollouts', () => {
       expect(exists(older)).toBe(true)
       expect(exists(fromDeletedAfter)).toBe(false)
       expect(futureWorkspaceRun.transcripts.deleted).toBe(1)
+
+      // Switching to "Keep old history" during Codex's async reference refresh must still block unlink.
+      const afterRefresh = write(join(system, ...DATED, NAME('9')), rollout(gone, [gone]))
+      let allowBeforeRefresh = true
+      const afterRefreshRun = await sweepDeletedWorkspaceChatHistory({
+        store,
+        now: NOW,
+        listSessions: async () => [
+          { ...listed[0], cwd: gone, filePath: afterRefresh, modifiedAt: WRITTEN.toISOString() }
+        ],
+        isEnabled: () => true,
+        isTranscriptAllowed: (_folderKey, modifiedAt) => allowBeforeRefresh || modifiedAt >= cutoff,
+        deleteSessions: (targets, shouldDelete, stillGone) =>
+          deleteCodexRolloutsPermanently(
+            targets,
+            shouldDelete,
+            async () => ({ homes, protectedRoots: [] }),
+            {
+              prepare: async () => true,
+              refresh: async () => {
+                allowBeforeRefresh = false
+                return true
+              },
+              refreshBlocked: async () => true,
+              isReferenced: async () => false,
+              forget: async () => null,
+              save: async () => undefined
+            },
+            stillGone
+          )
+      })
+      expect(exists(afterRefresh)).toBe(true)
+      expect(afterRefreshRun.transcripts.deleted).toBe(0)
+
+      // Distinct archived/compressed Codex copies of a listed rollout must not veto deletion.
+      const primaryCopy = write(join(system, ...DATED, NAME('a')), rollout(gone, [gone]))
+      const archivedCopy = write(
+        join(system, 'archived_sessions', NAME('a')),
+        rollout(gone, [gone])
+      )
+      const packedCopy = write(
+        join(system, ...DATED, `${NAME('a')}.zst`),
+        zstdCompressSync(Buffer.from(rollout(gone, [gone])))
+      )
+      const distinctCopiesRun = await sweepDeletedWorkspaceChatHistory({
+        store,
+        now: NOW,
+        listSessions: async () => [
+          { ...listed[0], cwd: gone, filePath: primaryCopy, modifiedAt: WRITTEN.toISOString() }
+        ],
+        isEnabled: () => true,
+        isTranscriptAllowed: () => true,
+        deleteSessions: (targets, shouldDelete, stillGone) =>
+          deleteCodexRolloutsPermanently(
+            targets,
+            shouldDelete,
+            async () => ({ homes, protectedRoots: [] }),
+            undefined,
+            stillGone
+          )
+      })
+      expect([primaryCopy, archivedCopy, packedCopy].filter(exists)).toEqual([])
+      expect(distinctCopiesRun.transcripts.deleted).toBe(1)
     }
   )
 })
