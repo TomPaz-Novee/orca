@@ -1,12 +1,11 @@
 import { assertWslNotLatchedAbsent } from '@orca/process-host/wsl-not-installed-latch'
+import { classifyGitCommand } from '../../shared/git/commands/git-command-classification'
 import { LazyWorkerThreadHost } from '../worker-threads/lazy-worker-thread-host'
 import type { WorkerThreadFactory } from '../worker-threads/worker-thread-transport'
 import type {
   WorkerThreadChildEvent,
   WorkerThreadChildRequest,
   WorkerThreadChildSpec,
-  WorkerThreadExecResult,
-  WorkerThreadExecSpec,
   WorkerThreadProviderOwnerSpec
 } from './worker-thread-child-process-protocol'
 import {
@@ -15,20 +14,23 @@ import {
   WorkerThreadChildProcess
 } from './worker-thread-child-stdin'
 import {
-  createDefaultChildProcessWorker,
-  setChildProcessWorkerSpawner,
-  WorkerThreadExecTracker,
-  type WorkerExecHooks
-} from './worker-thread-child-exec-tracker'
+  createHostedChildProcessWorker,
+  createInProcessChildProcessWorker,
+  WorkerThreadEnvSync,
+  type ChildProcessWorkerSpawner
+} from './worker-thread-child-env-sync'
 
-export { isWorkerChildStdinWriteError, setChildProcessWorkerSpawner, WorkerThreadChildProcess }
+export { isWorkerChildStdinWriteError, WorkerThreadChildProcess }
+export type { ChildProcessWorkerSpawner }
 export type { WorkerChildEnvPreset } from './worker-thread-child-process-protocol'
-export type { WorkerExecHooks }
 
 // #27362: Windows code-integrity hashing can block CreateProcessW for seconds on the calling loop. Spawn in a worker and fail closed if unavailable (#11161).
 
 // Amortize worker startup across nearby probes without holding an idle isolate for minutes.
 export const IDLE_TEARDOWN_MS = 45_000
+
+const HOSTED_BREAKER_INITIAL_COOLDOWN_MS = 5_000
+const HOSTED_BREAKER_MAX_COOLDOWN_MS = 60_000
 
 /** Error code for a child whose worker died: its pipes closed with the worker, but no close event will arrive. */
 export const WORKER_CHILD_ABANDONED_CODE = 'ERR_ORCA_WORKER_CHILD_ABANDONED'
@@ -39,25 +41,59 @@ export function isAbandonedWorkerChildError(error: unknown): boolean {
     : false
 }
 
+export type WorkerHostBreakerOptions = {
+  initialCooldownMs: number
+  maxCooldownMs: number
+  now?: () => number
+}
+
+export type WorkerRouteSpec = {
+  program: string
+  args?: readonly string[]
+  terminationBarrier?: unknown
+}
+
+function normalizedBinaryName(program: string): string {
+  const leaf = program.replace(/\\/g, '/').split('/').at(-1)?.toLowerCase() ?? ''
+  return leaf.replace(/\.exe$/i, '')
+}
+
+/** Explicit read-only Git allowlist for the utility-process host; mutations and hook-bearing commands stay in-process. */
+export function usesReadOnlyGitHost(spec: WorkerRouteSpec): boolean {
+  if (spec.terminationBarrier) {
+    return false
+  }
+  if (normalizedBinaryName(spec.program) !== 'git') {
+    return false
+  }
+  return classifyGitCommand(spec.args ?? []) === 'read'
+}
+
 export class WorkerThreadChildProcessHost {
   private readonly host: LazyWorkerThreadHost<WorkerThreadChildEvent>
   private readonly children = new Map<number, WorkerThreadChildProcess>()
-  private readonly execTracker = new WorkerThreadExecTracker()
+  private readonly envSync = new WorkerThreadEnvSync()
   private readonly providerOwners = new Map<
     number,
     { resolve: (result: { pid: number }) => void; reject: (error: Error) => void }
   >()
   // Detached provider owners whose uv_process_t lives on this worker; keep the worker alive until they exit so they are reaped.
   private readonly liveProviderOwners = new Set<number>()
+  private readonly breaker?: WorkerHostBreakerOptions
+  private readonly now: () => number
   private nextId = 1
   private workerAnswered = false
   private workerError: string | null = null
-  // A worker that dies before answering anything is broken here (e.g. an unloadable chunk); stop offering it.
+  // A worker without a breaker that dies before answering is broken here (e.g. an unloadable chunk); stop offering it.
   private failedToStart = false
+  private breakerOpenUntil = 0
+  private breakerDelayMs = 0
   // Settles true on the current worker's 'ready', false if it exits first.
   private ready: { promise: Promise<boolean>; settle: (ready: boolean) => void } | null = null
 
-  constructor(factory: WorkerThreadFactory) {
+  constructor(factory: WorkerThreadFactory, options?: { breaker?: WorkerHostBreakerOptions }) {
+    this.breaker = options?.breaker
+    this.now = options?.breaker?.now ?? Date.now
     this.host = new LazyWorkerThreadHost<WorkerThreadChildEvent>({
       factory,
       idleTeardownMs: IDLE_TEARDOWN_MS,
@@ -74,7 +110,6 @@ export class WorkerThreadChildProcessHost {
         ),
       isIdle: () =>
         this.children.size === 0 &&
-        this.execTracker.isEmpty &&
         this.providerOwners.size === 0 &&
         this.liveProviderOwners.size === 0,
       onUnavailable: (error) =>
@@ -84,7 +119,11 @@ export class WorkerThreadChildProcessHost {
     })
   }
 
-  /** Starts or reuses the worker; false while it cannot run, including during an idle retirement or after it failed to start. */
+  isBreakerOpen(): boolean {
+    return this.breaker !== undefined && this.now() < this.breakerOpenUntil
+  }
+
+  /** Starts or reuses the worker; false while it cannot run, including during an idle retirement, open breaker, or after it failed to start. */
   available(): boolean {
     return this.ensureWorker()
   }
@@ -99,21 +138,45 @@ export class WorkerThreadChildProcessHost {
     return this.ensureWorker() && this.workerAnswered
   }
 
+  dispose(): void {
+    this.ready?.settle(false)
+    this.ready = null
+    this.workerAnswered = false
+    this.workerError = null
+    this.host.destroy()
+  }
+
+  private tripBreaker(): void {
+    if (!this.breaker) {
+      return
+    }
+    this.breakerDelayMs =
+      this.breakerDelayMs === 0
+        ? this.breaker.initialCooldownMs
+        : Math.min(this.breakerDelayMs * 2, this.breaker.maxCooldownMs)
+    this.breakerOpenUntil = this.now() + this.breakerDelayMs
+  }
+
   private ensureWorker(): boolean {
-    // A worker that died before answering is not started again; direct spawns report it unavailable.
-    if (this.failedToStart) {
+    if (this.failedToStart || this.isBreakerOpen()) {
       return false
     }
     if (!this.host.current) {
-      // A fresh worker (first use or after idle teardown) has not proven it starts yet.
+      // A fresh worker (first use, after idle teardown, or after breaker recovery) has not proven it starts yet.
       this.workerAnswered = false
       this.workerError = null
-      this.execTracker.resetForFreshWorker()
+      this.envSync.resetForFreshWorker()
       this.ready?.settle(false)
       const ready = Promise.withResolvers<boolean>()
       this.ready = { promise: ready.promise, settle: ready.resolve }
     }
-    return this.host.ensure() !== null
+    const worker = this.host.ensure()
+    if (worker === null) {
+      this.ready?.settle(false)
+      this.tripBreaker()
+      return false
+    }
+    return true
   }
 
   spawn(spec: WorkerThreadChildSpec): WorkerThreadChildProcess {
@@ -122,13 +185,14 @@ export class WorkerThreadChildProcessHost {
     if (this.ensureWorker()) {
       this.host.clearIdleTimer()
       if (spec.env === undefined) {
-        this.execTracker.syncEnvIfNeeded(this.host.current)
+        this.envSync.syncEnvIfNeeded(this.host.current)
       }
       this.children.set(id, child)
       if (this.post({ type: 'spawn', id, spec })) {
         return child
       }
       this.forget(id)
+      this.tripBreaker()
     }
     // Deferred like Node's own spawn errors, so the caller can attach listeners first.
     process.nextTick(() =>
@@ -139,30 +203,6 @@ export class WorkerThreadChildProcessHost {
       })
     )
     return child
-  }
-
-  exec(spec: WorkerThreadExecSpec, hooks: WorkerExecHooks = {}): Promise<WorkerThreadExecResult> {
-    const id = this.nextId++
-    if (!this.ensureWorker()) {
-      hooks.onChildTerminated?.()
-      return Promise.reject(
-        Object.assign(new Error('Child process worker is unavailable'), {
-          code: WORKER_CHILD_ABANDONED_CODE
-        })
-      )
-    }
-    this.host.clearIdleTimer()
-    if (spec.env === undefined) {
-      this.execTracker.syncEnvIfNeeded(this.host.current)
-    }
-    return this.execTracker.start(
-      id,
-      spec,
-      hooks,
-      () => this.host.current,
-      WORKER_CHILD_ABANDONED_CODE,
-      () => this.scheduleIdleIfEmpty()
-    )
   }
 
   spawnProviderOwner(spec: WorkerThreadProviderOwnerSpec): Promise<{ pid: number }> {
@@ -190,7 +230,6 @@ export class WorkerThreadChildProcessHost {
   private scheduleIdleIfEmpty(): void {
     if (
       this.children.size === 0 &&
-      this.execTracker.isEmpty &&
       this.providerOwners.size === 0 &&
       this.liveProviderOwners.size === 0
     ) {
@@ -214,18 +253,10 @@ export class WorkerThreadChildProcessHost {
   private route(event: WorkerThreadChildEvent): void {
     this.workerAnswered = true
     if (event.type === 'ready') {
+      this.breakerDelayMs = 0
+      this.breakerOpenUntil = 0
       this.ready?.settle(true)
       // Every launch that started this worker may have been cancelled while it loaded.
-      this.scheduleIdleIfEmpty()
-      return
-    }
-    if (event.type === 'exec-result') {
-      this.execTracker.onResult(event.id, event.result)
-      this.scheduleIdleIfEmpty()
-      return
-    }
-    if (event.type === 'exec-terminated') {
-      this.execTracker.onTerminated(event.id)
       this.scheduleIdleIfEmpty()
       return
     }
@@ -275,7 +306,9 @@ export class WorkerThreadChildProcessHost {
   // Worker death closes stdin for graceful stop but proves no child exit; omit close so drain windows/home locks still expire normally.
   private abandonAll(message: string): void {
     this.ready?.settle(false)
-    if (!this.workerAnswered && !this.failedToStart) {
+    if (this.breaker) {
+      this.tripBreaker()
+    } else if (!this.workerAnswered && !this.failedToStart) {
       this.failedToStart = true
       console.warn(`[worker-thread-child-process] worker died before answering. ${message}`)
     }
@@ -287,7 +320,6 @@ export class WorkerThreadChildProcessHost {
     this.providerOwners.clear()
     this.liveProviderOwners.clear()
     this.host.destroy()
-    this.execTracker.abandonAll(message, WORKER_CHILD_ABANDONED_CODE)
     for (const owner of abandonedOwners) {
       owner.reject(Object.assign(new Error(message), { code: WORKER_CHILD_ABANDONED_CODE }))
     }
@@ -303,44 +335,118 @@ export class WorkerThreadChildProcessHost {
   }
 }
 
-let sharedHost: WorkerThreadChildProcessHost | null = null
-const shared = (): WorkerThreadChildProcessHost =>
-  (sharedHost ??= new WorkerThreadChildProcessHost(() =>
-    createDefaultChildProcessWorker(__dirname)
+/** Routes allowlisted read-only Git commands to a breaker-protected utility host, falling back in-process when tripped. */
+export class ChildProcessHostRouter {
+  constructor(
+    private readonly inProcess: WorkerThreadChildProcessHost,
+    private hosted: WorkerThreadChildProcessHost | null = null
+  ) {}
+
+  setHosted(hosted: WorkerThreadChildProcessHost | null): void {
+    this.hosted?.dispose()
+    this.hosted = hosted
+  }
+
+  private wantsHosted(spec?: WorkerRouteSpec): boolean {
+    return Boolean(this.hosted && spec && usesReadOnlyGitHost(spec) && !this.hosted.isBreakerOpen())
+  }
+
+  available(spec?: WorkerRouteSpec): boolean {
+    if (this.wantsHosted(spec)) {
+      return this.hosted!.available() || this.inProcess.available()
+    }
+    return this.inProcess.available()
+  }
+
+  isReady(spec?: WorkerRouteSpec): boolean {
+    if (this.wantsHosted(spec)) {
+      if (this.hosted!.isReady()) {
+        return true
+      }
+      if (this.hosted!.isBreakerOpen()) {
+        return this.inProcess.isReady()
+      }
+      return false
+    }
+    return this.inProcess.isReady()
+  }
+
+  async whenReady(spec?: WorkerRouteSpec): Promise<boolean> {
+    if (this.wantsHosted(spec)) {
+      const ready = await this.hosted!.whenReady()
+      if (ready) {
+        return true
+      }
+      return this.inProcess.whenReady()
+    }
+    return this.inProcess.whenReady()
+  }
+
+  spawn(spec: WorkerThreadChildSpec): WorkerThreadChildProcess {
+    if (this.wantsHosted(spec) && this.hosted!.available()) {
+      return this.hosted!.spawn(spec)
+    }
+    return this.inProcess.spawn(spec)
+  }
+
+  spawnProviderOwner(spec: WorkerThreadProviderOwnerSpec): Promise<{ pid: number }> {
+    return this.inProcess.spawnProviderOwner(spec)
+  }
+}
+
+let sharedRouter: ChildProcessHostRouter | null = null
+let hostedSpawner: ChildProcessWorkerSpawner | null = null
+
+function createHostedHost(spawner: ChildProcessWorkerSpawner): WorkerThreadChildProcessHost {
+  return new WorkerThreadChildProcessHost(
+    () => createHostedChildProcessWorker(__dirname, spawner),
+    {
+      breaker: {
+        initialCooldownMs: HOSTED_BREAKER_INITIAL_COOLDOWN_MS,
+        maxCooldownMs: HOSTED_BREAKER_MAX_COOLDOWN_MS
+      }
+    }
+  )
+}
+
+const router = (): ChildProcessHostRouter =>
+  (sharedRouter ??= new ChildProcessHostRouter(
+    new WorkerThreadChildProcessHost(() => createInProcessChildProcessWorker(__dirname)),
+    hostedSpawner ? createHostedHost(hostedSpawner) : null
   ))
+
+export function setChildProcessWorkerSpawner(spawner: ChildProcessWorkerSpawner | null): void {
+  hostedSpawner = spawner
+  if (sharedRouter) {
+    sharedRouter.setHosted(spawner ? createHostedHost(spawner) : null)
+  }
+}
+
 const workerDisabled = (): boolean => process.env.ORCA_CHILD_PROCESS_WORKER_DISABLED === '1'
 
 export function spawnProcessOnWorkerThread(spec: WorkerThreadChildSpec): WorkerThreadChildProcess {
   // The worker has its own module state, so only main knows WSL was proven absent.
   assertWslNotLatchedAbsent(spec.program)
-  return shared().spawn(spec)
-}
-
-export function execProcessOnWorkerThread(
-  spec: WorkerThreadExecSpec,
-  hooks?: WorkerExecHooks
-): Promise<WorkerThreadExecResult> {
-  assertWslNotLatchedAbsent(spec.program)
-  return shared().exec(spec, hooks)
+  return router().spawn(spec)
 }
 
 /** Resolves true once a spawn would reach a worker that loaded its entry; false means spawn locally. */
-export function whenSpawnWorkerReady(): Promise<boolean> {
-  return workerDisabled() ? Promise.resolve(false) : shared().whenReady()
+export function whenSpawnWorkerReady(spec?: WorkerRouteSpec): Promise<boolean> {
+  return workerDisabled() ? Promise.resolve(false) : router().whenReady(spec)
 }
 
 /** Never waits: false while the worker boots (the boot starts), so the caller spawns locally meanwhile. */
-export function spawnWorkerReadyNow(): boolean {
-  return !workerDisabled() && shared().isReady()
+export function spawnWorkerReadyNow(spec?: WorkerRouteSpec): boolean {
+  return !workerDisabled() && router().isReady(spec)
 }
 
 export function spawnProviderOwnerOnWorkerThread(
   spec: WorkerThreadProviderOwnerSpec
 ): Promise<{ pid: number }> {
-  return shared().spawnProviderOwner(spec)
+  return router().spawnProviderOwner(spec)
 }
 
 /** True when a spawn now would reach a live worker; callers that must not fail can spawn locally instead. */
-export function canSpawnOnWorkerThread(): boolean {
-  return shared().available()
+export function canSpawnOnWorkerThread(spec?: WorkerRouteSpec): boolean {
+  return router().available(spec)
 }
