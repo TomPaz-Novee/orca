@@ -18,6 +18,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AiVaultSession } from '../../../../shared/ai-vault/contracts/ai-vault-types'
 import type { RuntimeStore } from '../../../runtime/construction/runtime-store-contract'
 import { deleteCodexRolloutsPermanently } from '../../../codex/history/cleanup/codex-rollout-permanent-delete'
+import { captureLiveWorkspaceFolderKeys } from './agent-transcript-live-folders'
 import { sweepDeletedWorkspaceChatHistory } from './deleted-workspace-chat-history'
 
 // Fixed and long past: the sweep's own idle check reads the clock, and these files are older than any run.
@@ -216,12 +217,14 @@ describe('sweepDeletedWorkspaceChatHistory with Codex rollouts', () => {
       expect(exists(lockless)).toBe(true)
       expect(locklessRun.transcripts).toEqual({ deleted: 0, failed: 0, freedBytes: 0 })
 
-      // A cutoff keeps transcripts modified before the setting was turned on without backfill.
+      // Future-only policy keeps already-deleted old transcripts, sweeps workspaces live at opt-in,
+      // and stops an in-flight sweep immediately if the user switches to "Keep old history" mid-scan.
       mkdirSync(join(account, 'thread-writer-locks'), { recursive: true })
       const older = write(join(system, ...DATED, NAME('6')), rollout(gone, [gone]))
       const newer = write(join(system, ...DATED, NAME('7')), rollout(gone, [gone]))
       const cutoff = WRITTEN.getTime() + 1_000
-      const cutoffRun = await sweepDeletedWorkspaceChatHistory({
+      let allowOld = true
+      const livePolicyRun = await sweepDeletedWorkspaceChatHistory({
         store,
         now: NOW,
         listSessions: async () => [
@@ -229,7 +232,50 @@ describe('sweepDeletedWorkspaceChatHistory with Codex rollouts', () => {
           { ...listed[0], filePath: newer, modifiedAt: new Date(cutoff + 1_000).toISOString() }
         ],
         isEnabled: () => true,
-        minTranscriptModifiedAt: () => cutoff,
+        isTranscriptAllowed: (_folderKey, modifiedAt) => allowOld || modifiedAt >= cutoff,
+        deleteSessions: (targets, shouldDelete) =>
+          deleteCodexRolloutsPermanently(
+            targets,
+            async (target) => {
+              // Simulate turning off and re-enabling with "Keep old history" while the sweep is in flight.
+              allowOld = false
+              return shouldDelete(target)
+            },
+            async () => ({
+              homes,
+              protectedRoots: []
+            })
+          )
+      })
+      expect(exists(older)).toBe(true)
+      expect(exists(newer)).toBe(false)
+      expect(livePolicyRun.transcripts.deleted).toBe(1)
+
+      // A workspace that existed at opt-in and is deleted afterward has its older transcripts swept,
+      // while a workspace that was already deleted before opt-in keeps its older transcripts.
+      const livedAtOptIn = join(dirname(gone), 'deleted-after-opt-in')
+      mkdirSync(livedAtOptIn, { recursive: true })
+      const liveKeys = await captureLiveWorkspaceFolderKeys(store)
+      rmSync(livedAtOptIn, { recursive: true })
+      const fromDeletedAfter = write(
+        join(system, ...DATED, NAME('8')),
+        rollout(livedAtOptIn, [livedAtOptIn])
+      )
+      const futureWorkspaceRun = await sweepDeletedWorkspaceChatHistory({
+        store,
+        now: NOW,
+        listSessions: async () => [
+          { ...listed[0], cwd: gone, filePath: older, modifiedAt: WRITTEN.toISOString() },
+          {
+            ...listed[0],
+            cwd: livedAtOptIn,
+            filePath: fromDeletedAfter,
+            modifiedAt: WRITTEN.toISOString()
+          }
+        ],
+        isEnabled: () => true,
+        isTranscriptAllowed: (folderKey, modifiedAt) =>
+          modifiedAt >= cutoff || liveKeys.has(folderKey),
         deleteSessions: (targets, shouldDelete) =>
           deleteCodexRolloutsPermanently(targets, shouldDelete, async () => ({
             homes,
@@ -237,8 +283,8 @@ describe('sweepDeletedWorkspaceChatHistory with Codex rollouts', () => {
           }))
       })
       expect(exists(older)).toBe(true)
-      expect(exists(newer)).toBe(false)
-      expect(cutoffRun.transcripts.deleted).toBe(1)
+      expect(exists(fromDeletedAfter)).toBe(false)
+      expect(futureWorkspaceRun.transcripts.deleted).toBe(1)
     }
   )
 })

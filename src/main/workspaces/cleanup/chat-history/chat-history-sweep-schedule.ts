@@ -6,6 +6,15 @@ import type {
 import { deleteChatHistoryOfDeletedWorkspaces } from './deleted-workspace-chat-history'
 import { reportDeletedChatsSweep } from '../../../telemetry/deleted-chats-telemetry'
 import { getStructuredAgentSessionHost } from '../../../native-chat/agent-session-wire/host/structured-agent-session-registry'
+import { isDeleteAgentTranscriptsEnabled } from '../../../../shared/settings/workspace-chat-history-settings'
+import {
+  captureLiveWorkspaceFolderKeys,
+  clearLiveWorkspaceFolderSnapshot,
+  readLiveWorkspaceFolderSnapshot,
+  saveLiveWorkspaceFolderSnapshot
+} from './agent-transcript-live-folders'
+
+const EMPTY_FOLDER_KEYS: ReadonlySet<string> = new Set()
 
 // Listing every transcript costs a stat and a cache read per file, so hourly runs sweep chats less often.
 const HOURLY_SWEEP_INTERVAL_MS = 6 * 60 * 60 * 1000
@@ -32,13 +41,80 @@ export class ChatHistorySweepSchedule {
   private generation = 0
   private sweeping = false
   private lastAttemptAt = Number.NEGATIVE_INFINITY
+  // Live workspace folders present when future-only transcript deletion was turned on, keyed by `since`.
+  private snapshotSince = 0
+  private snapshotKeys: ReadonlySet<string> = EMPTY_FOLDER_KEYS
+  private snapshotPending: Promise<void> | null = null
+  private immediateParts: ReadonlySet<'orca-chats' | 'transcripts'> = new Set()
 
   constructor(
     private readonly store: RuntimeStore,
     private readonly signal: AbortSignal,
-    private readonly subscribeCopied: SubscribeCopied = subscribeHostCopied
+    private readonly subscribeCopied: SubscribeCopied = subscribeHostCopied,
+    private readonly historyDirectory?: string
   ) {
     signal.addEventListener('abort', () => this.leaveSkipped([]), { once: true })
+  }
+
+  /** Updates live-folder snapshot and returns true if an immediate sweep part newly turned on. */
+  syncSettings(isStartup = false): boolean {
+    const previous = this.immediateParts
+    this.immediateParts = this.immediateSweepParts()
+    this.syncLiveWorkspaceSnapshot(isStartup)
+    return !isStartup && [...this.immediateParts].some((part) => !previous.has(part))
+  }
+
+  /** Records live workspace folders when future-only mode turns on, or clears the snapshot when it ends. */
+  syncLiveWorkspaceSnapshot(isStartup = false): void {
+    const settings = this.store.getSettings()
+    const since =
+      settings.deleteAgentTranscriptsWithWorkspace !== true &&
+      typeof settings.deleteAgentTranscriptsSince === 'number' &&
+      settings.deleteAgentTranscriptsSince > 0
+        ? settings.deleteAgentTranscriptsSince
+        : 0
+    if (since === 0) {
+      if (this.snapshotSince !== 0) {
+        this.snapshotSince = 0
+        this.snapshotKeys = EMPTY_FOLDER_KEYS
+        if (this.historyDirectory) {
+          void clearLiveWorkspaceFolderSnapshot(this.historyDirectory).catch(() => undefined)
+        }
+      }
+      return
+    }
+    if (this.snapshotSince === since) {
+      return
+    }
+    this.snapshotSince = since
+    this.snapshotKeys = EMPTY_FOLDER_KEYS
+    const dir = this.historyDirectory
+    const pending = (async () => {
+      if (isStartup && dir) {
+        const loaded = await readLiveWorkspaceFolderSnapshot(dir, since).catch(
+          () => new Set<string>()
+        )
+        if (this.snapshotSince === since) {
+          this.snapshotKeys = loaded
+        }
+        return
+      }
+      const captured = await captureLiveWorkspaceFolderKeys(this.store).catch(
+        () => new Set<string>()
+      )
+      if (this.snapshotSince !== since) {
+        return
+      }
+      this.snapshotKeys = captured
+      if (dir) {
+        await saveLiveWorkspaceFolderSnapshot(dir, since, captured).catch(() => undefined)
+      }
+    })().finally(() => {
+      if (this.snapshotPending === pending) {
+        this.snapshotPending = null
+      }
+    })
+    this.snapshotPending = pending
   }
 
   /** Whether a settings change touches any chat-history deletion setting. */
@@ -58,26 +134,20 @@ export class ChatHistorySweepSchedule {
     if (settings.deleteOrcaChatsWithWorkspace === true) {
       parts.add('orca-chats')
     }
-    if (settings.deleteAgentTranscriptsWithWorkspace === true) {
+    if (isDeleteAgentTranscriptsEnabled(settings)) {
       parts.add('transcripts')
     }
     return parts
   }
 
-  /** Parts eligible for an immediate settings-triggered sweep (transcripts only when backfill is allowed). */
+  /** Parts eligible for an immediate settings-triggered sweep (transcripts only when backfill is confirmed). */
   immediateSweepParts(): ReadonlySet<'orca-chats' | 'transcripts'> {
     const settings = this.store.getSettings()
     const parts = new Set<'orca-chats' | 'transcripts'>()
     if (settings.deleteOrcaChatsWithWorkspace === true) {
       parts.add('orca-chats')
     }
-    if (
-      settings.deleteAgentTranscriptsWithWorkspace === true &&
-      !(
-        typeof settings.deleteAgentTranscriptsSince === 'number' &&
-        settings.deleteAgentTranscriptsSince > 0
-      )
-    ) {
+    if (settings.deleteAgentTranscriptsWithWorkspace === true) {
       parts.add('transcripts')
     }
     return parts
@@ -112,17 +182,20 @@ export class ChatHistorySweepSchedule {
     // Listening from the start: a chat skipped early may be copied before the sweep ends.
     this.listenForCopies()
     try {
+      await this.snapshotPending
       const settings = this.store.getSettings()
       const started = performance.now()
       const { transcripts, orcaChats } = await deleteChatHistoryOfDeletedWorkspaces(
         this.store,
-        signal
+        signal,
+        undefined,
+        (since) => (this.snapshotSince === since ? this.snapshotKeys : EMPTY_FOLDER_KEYS)
       )
       this.lastSweptAt = now
       reportDeletedChatsSweep({
         trigger,
         orcaChatsOn: settings.deleteOrcaChatsWithWorkspace === true,
-        transcriptsOn: settings.deleteAgentTranscriptsWithWorkspace === true,
+        transcriptsOn: isDeleteAgentTranscriptsEnabled(settings),
         orcaChats,
         transcripts,
         elapsedMs: performance.now() - started

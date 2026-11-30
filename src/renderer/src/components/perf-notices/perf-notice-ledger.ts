@@ -107,6 +107,9 @@ export function restPerfNotice(id: PerfNoticeId, now: number, outcome: keyof typ
   const record = ledger.notices[id] ?? { lastShownAt: 0, snoozedUntil: 0 }
   write({
     ...ledger,
-    notices: { ...ledger.notices, [id]: { ...record, snoozedUntil: now + REST_MS[outcome] } }
+    notices: {
+      ...ledger.notices,
+      [id]: { ...record, snoozedUntil: Math.max(record.snoozedUntil, now + REST_MS[outcome]) }
+    }
   })
 }

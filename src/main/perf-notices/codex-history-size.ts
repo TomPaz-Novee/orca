@@ -45,6 +45,7 @@ export function readCodexHistoryForNotice(
       releaseCodexHistoryNoticeReading(windowId)
       resolve(null)
     }, READ_DEADLINE_MS)
+    timer.unref?.()
   })
   const generation = codexHistoryDiskUsageGeneration()
   const read = getCodexHistoryDiskUsage(settings, codexHistoryNoticeConsumer(windowId)).then(

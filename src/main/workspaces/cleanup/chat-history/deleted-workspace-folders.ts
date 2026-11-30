@@ -254,10 +254,15 @@ async function isInsideListedFolder(directory: string, listed: ListedFolders): P
 export async function readWorkspaceParents(
   store: RuntimeStore,
   listed: ListedFolders
-): Promise<{ scopePaths: string[]; ids: Set<Identity> }> {
+): Promise<{
+  scopePaths: string[]
+  ids: Set<Identity>
+  entries: { directory: string; id: Identity }[]
+}> {
   const settings = store.getSettings()
   const scopePaths: string[] = []
   const ids = new Set<Identity>()
+  const entries: { directory: string; id: Identity }[] = []
   for (const repo of listWorkspaceCleanupOwnedRepos(store).values()) {
     // This host's own path rules: a POSIX repo name can contain `\\`, as worktree creation keeps it.
     const repoName = basename(repo.path).replace(/\.git$/, '')
@@ -280,6 +285,7 @@ export async function readWorkspaceParents(
         continue
       }
       ids.add(id)
+      entries.push({ directory, id })
       // Scope both spellings: agents record the physical cwd, settings hold the configured one.
       scopePaths.push(directory)
       const real = await realpath(directory).catch(() => null)
@@ -288,7 +294,7 @@ export async function readWorkspaceParents(
       }
     }
   }
-  return { scopePaths, ids }
+  return { scopePaths, ids, entries }
 }
 
 /**

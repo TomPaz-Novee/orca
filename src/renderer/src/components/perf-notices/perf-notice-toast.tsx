@@ -6,6 +6,7 @@ import { useAppStore } from '@/store/index'
 import { TRAILING_ACTIONS_CLASS_NAMES } from '@/components/ui/sonner'
 import { getEffectiveBrowserMemorySaverHours } from '../../../../shared/browser/guest-lifecycle/browser-memory-saver'
 import { withPerfNoticeOff } from '../../../../shared/perf-notices/perf-notice-settings'
+import { isDeleteAgentTranscriptsEnabled } from '../../../../shared/settings/workspace-chat-history-settings'
 import { errorMessage } from '../../../../shared/errors/error-message'
 import { formatBytes } from '../../../../shared/text/format-bytes'
 import { requestDeleteAgentHistoryTurnOn } from '../settings/agents/behavior/delete-agent-history-turn-on-request'
@@ -103,11 +104,17 @@ function copyFor(notice: PerfNotice): Copy {
         action: {
           label: translate('perfNotices.codexHistory.turnOn', 'Turn on'),
           onClick: () => {
-            const { openSettingsTarget, openSettingsPage, updateSettingsOrThrow } =
+            const { settings, openSettingsTarget, openSettingsPage, updateSettingsOrThrow } =
               useAppStore.getState()
-            void updateSettingsOrThrow({ deleteAgentTranscriptsWithWorkspace: true }).then(
+            if (isDeleteAgentTranscriptsEnabled(settings)) {
+              openSettingsTarget({ pane: 'agents', repoId: null, hostScope: { kind: 'local' } })
+              openSettingsPage()
+              return
+            }
+            // Why: writing `deleteAgentTranscriptsSince` enables future-only deletion without
+            // setting the legacy boolean, so downgrading never sweeps old history.
+            void updateSettingsOrThrow({ deleteAgentTranscriptsSince: Date.now() }).then(
               () => {
-                // Why: turning on applies from now on; Settings then asks whether to also delete old history.
                 requestDeleteAgentHistoryTurnOn({
                   bytes: notice.bytes,
                   complete: notice.complete

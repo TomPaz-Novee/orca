@@ -1,5 +1,8 @@
 import { expect, it } from 'vitest'
-import { chatHistoryDeletionUpdates } from './workspace-chat-history-settings'
+import {
+  chatHistoryDeletionUpdates,
+  isDeleteAgentTranscriptsEnabled
+} from './workspace-chat-history-settings'
 
 const both = {
   deleteOrcaChatsWithWorkspace: true,
@@ -31,33 +34,40 @@ it('keeps the parts a whole-settings write names, and follows an older client’
   expect(chatHistoryDeletionUpdates(orcaOnly, {})).toEqual({})
 })
 
-it('records a cutoff when transcript deletion turns on and clears it only on explicit backfill or off', () => {
+it('keeps legacy flags false on future-only enable so downgrade cannot sweep old history', () => {
   const turnedOnAt = 1_700_000_000_000
-  const enabled = chatHistoryDeletionUpdates(
-    orcaOnly,
-    { deleteAgentTranscriptsWithWorkspace: true },
-    turnedOnAt
-  )
-  expect(enabled).toEqual({
-    deleteOrcaChatsWithWorkspace: true,
-    deleteAgentTranscriptsWithWorkspace: true,
-    deleteAgentTranscriptsSince: turnedOnAt,
-    deleteChatHistoryWithWorkspace: true
+  const futureOnly = chatHistoryDeletionUpdates(orcaOnly, {
+    deleteAgentTranscriptsSince: turnedOnAt
   })
-  // Explicit backfill clears the cutoff to 0.
-  expect(chatHistoryDeletionUpdates(enabled, { deleteAgentTranscriptsSince: 0 })).toEqual({
+  expect(futureOnly).toEqual({
+    deleteOrcaChatsWithWorkspace: true,
+    deleteAgentTranscriptsWithWorkspace: false,
+    deleteAgentTranscriptsSince: turnedOnAt,
+    deleteChatHistoryWithWorkspace: false
+  })
+  expect(isDeleteAgentTranscriptsEnabled(futureOnly)).toBe(true)
+
+  // Explicit backfill (or an older client's confirmed turn-on) sets the legacy boolean and clears the cutoff.
+  const withBackfill = chatHistoryDeletionUpdates(futureOnly, {
+    deleteAgentTranscriptsWithWorkspace: true
+  })
+  expect(withBackfill).toEqual({
     deleteOrcaChatsWithWorkspace: true,
     deleteAgentTranscriptsWithWorkspace: true,
     deleteAgentTranscriptsSince: 0,
     deleteChatHistoryWithWorkspace: true
   })
-  // Turning off clears the cutoff so a later re-enable gets a fresh cutoff.
-  expect(
-    chatHistoryDeletionUpdates(enabled, { deleteAgentTranscriptsWithWorkspace: false })
-  ).toEqual({
+  expect(isDeleteAgentTranscriptsEnabled(withBackfill)).toBe(true)
+
+  // Turning off clears both the flag and the cutoff.
+  const disabled = chatHistoryDeletionUpdates(futureOnly, {
+    deleteAgentTranscriptsWithWorkspace: false
+  })
+  expect(disabled).toEqual({
     deleteOrcaChatsWithWorkspace: true,
     deleteAgentTranscriptsWithWorkspace: false,
     deleteAgentTranscriptsSince: 0,
     deleteChatHistoryWithWorkspace: false
   })
+  expect(isDeleteAgentTranscriptsEnabled(disabled)).toBe(false)
 })

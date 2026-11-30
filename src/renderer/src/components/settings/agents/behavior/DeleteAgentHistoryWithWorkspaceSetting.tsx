@@ -177,17 +177,20 @@ function DeleteCliHistorySwitch(props: HistorySettingProps): React.JSX.Element |
     )
   }
 
-  const enabled = setting.state === 'ready' && setting.value
-  const toastPromptOpen =
-    toastBackfillRequest !== null &&
-    props.hostScope.target.kind === 'local' &&
+  const enabled =
     setting.state === 'ready' &&
-    setting.value
+    (setting.value || (sinceSetting.state === 'ready' && sinceSetting.value > 0))
+  const toastPromptOpen =
+    toastBackfillRequest !== null && props.hostScope.target.kind === 'local' && enabled
   const settingsPromptOpen = settingsBackfillOwner === ownerKey && enabled
   const backfillPromptOpen = toastPromptOpen || settingsPromptOpen
   const backfillSource = toastPromptOpen ? ('toast' as const) : ('settings' as const)
   const promptUsage =
-    diskUsage && diskUsage.bytes > 0 ? diskUsage : (toastBackfillRequest?.usage ?? null)
+    diskUsage && diskUsage.bytes > 0
+      ? diskUsage
+      : toastPromptOpen
+        ? (toastBackfillRequest?.usage ?? null)
+        : null
 
   const closeBackfillPrompt = (): void => {
     setSettingsBackfillOwner(null)
@@ -205,7 +208,9 @@ function DeleteCliHistorySwitch(props: HistorySettingProps): React.JSX.Element |
       return
     }
     setToggling(true)
-    void update(true)
+    // Why: writing `deleteAgentTranscriptsSince` enables future-only deletion without setting the
+    // legacy boolean, so downgrading never sweeps old history.
+    void updateSince(Date.now())
       .then((saved) => {
         if (saved) {
           setSettingsBackfillOwner(ownerKey)
@@ -227,7 +232,12 @@ function DeleteCliHistorySwitch(props: HistorySettingProps): React.JSX.Element |
           }
           description={search.description}
           checked={enabled}
-          disabled={setting.state !== 'ready' || !props.hostScope.available || toggling}
+          disabled={
+            setting.state !== 'ready' ||
+            sinceSetting.state !== 'ready' ||
+            !props.hostScope.available ||
+            toggling
+          }
           onChange={handleToggle}
           ariaLabel={search.title}
         />
@@ -238,7 +248,7 @@ function DeleteCliHistorySwitch(props: HistorySettingProps): React.JSX.Element |
         hostLabel={hostLabel}
         usage={promptUsage}
         onClose={closeBackfillPrompt}
-        onConfirmDeleteOldHistory={() => void updateSince(0)}
+        onConfirmDeleteOldHistory={() => void update(true)}
       />
     </>
   )

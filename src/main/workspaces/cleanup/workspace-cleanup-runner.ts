@@ -69,8 +69,6 @@ export class WorkspaceCleanupRunner {
   private nextRunAt: number | null = null
   private nextTrigger: WorkspaceCleanupRunTrigger | null = null
   private enabledRules = new Set<string>()
-  private chatHistoryParts: ReadonlySet<string> = new Set()
-  private chatHistoryImmediateParts: ReadonlySet<string> = new Set()
   private unsubscribe: (() => void) | null = null
   private readonly abort = new AbortController()
 
@@ -78,7 +76,12 @@ export class WorkspaceCleanupRunner {
 
   constructor(deps: WorkspaceCleanupRunnerDeps) {
     this.deps = deps
-    this.chatHistory = new ChatHistorySweepSchedule(deps.store, this.abort.signal)
+    this.chatHistory = new ChatHistorySweepSchedule(
+      deps.store,
+      this.abort.signal,
+      undefined,
+      deps.historyDirectory
+    )
   }
 
   start(): void {
@@ -86,8 +89,7 @@ export class WorkspaceCleanupRunner {
       return
     }
     this.enabledRules = listEnabledWorkspaceCleanupRules(this.deps.store)
-    this.chatHistoryParts = this.chatHistory.enabledParts()
-    this.chatHistoryImmediateParts = this.chatHistory.immediateSweepParts()
+    this.chatHistory.syncSettings(true)
     this.unsubscribe = this.deps.runtime.onClientEvent(
       (event) => {
         if (
@@ -162,7 +164,7 @@ export class WorkspaceCleanupRunner {
   }
 
   private hasWork(): boolean {
-    return this.enabledRules.size > 0 || this.chatHistoryParts.size > 0
+    return this.enabledRules.size > 0 || this.chatHistory.isOn()
   }
 
   /** With only chat history on, hourly ticks before its sweep is due run nothing, so report the one that does. */
@@ -217,13 +219,10 @@ export class WorkspaceCleanupRunner {
 
   private noteRulesChanged(): void {
     const previous = this.enabledRules
-    const chatHistoryImmediateWasOn = this.chatHistoryImmediateParts
     this.enabledRules = listEnabledWorkspaceCleanupRules(this.deps.store)
-    this.chatHistoryParts = this.chatHistory.enabledParts()
-    this.chatHistoryImmediateParts = this.chatHistory.immediateSweepParts()
     if (
       [...this.enabledRules].some((rule) => !previous.has(rule)) ||
-      [...this.chatHistoryImmediateParts].some((part) => !chatHistoryImmediateWasOn.has(part))
+      this.chatHistory.syncSettings()
     ) {
       this.schedule(SETTINGS_DEBOUNCE_MS, 'settings')
     }

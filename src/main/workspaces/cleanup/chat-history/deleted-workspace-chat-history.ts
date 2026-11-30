@@ -28,6 +28,7 @@ import { parseWslUncPath } from '../../../../shared/file-access/wsl-paths'
 import { deleteCodexRolloutsPermanently } from '../../../codex/history/cleanup/codex-rollout-permanent-delete'
 import { listHostCodexRolloutHomes } from '../../../codex/history/cleanup/codex-host-rollout-homes'
 import { createCodexRolloutHistoryReferencesClient } from '../../../codex/history/cleanup/codex-rollout-history-references-client'
+import { isDeleteAgentTranscriptsEnabled } from '../../../../shared/settings/workspace-chat-history-settings'
 
 export type { ChatHistorySweepResult }
 
@@ -68,8 +69,11 @@ export type ChatHistorySweepDeps = {
   ) => Promise<ChatHistorySweepResult>
   /** Claude Code and Codex transcripts; read before each deletion, as the user may turn it off mid-scan. */
   isEnabled: () => boolean
-  /** Transcripts modified before this epoch ms are kept (setting turned on without backfill). */
-  minTranscriptModifiedAt?: () => number | undefined
+  /**
+   * Re-evaluated live per transcript before reading or deleting, so toggling to "Keep old history"
+   * mid-sweep immediately stops an in-flight unrestricted sweep from deleting protected history.
+   */
+  isTranscriptAllowed?: (folderKey: string, modifiedAt: number) => boolean
   /** Orca's own chats, under their own setting; absent means off. */
   isOrcaChatsEnabled?: () => boolean
 }
@@ -81,18 +85,17 @@ export type ChatHistorySweepDeps = {
  */
 const SWEPT_AGENTS: ReadonlySet<AiVaultAgent> = new Set(['claude', 'codex'])
 
-function isSweepableSession(session: SweptSession, now: number, minModifiedAt?: number): boolean {
+function sweepableModifiedAt(session: SweptSession, now: number): number | null {
   const modifiedAt = Date.parse(session.modifiedAt)
-  return (
-    normalizeExecutionHostId(session.executionHostId) === LOCAL_EXECUTION_HOST_ID &&
+  return normalizeExecutionHostId(session.executionHostId) === LOCAL_EXECUTION_HOST_ID &&
     SWEPT_AGENTS.has(session.agent) &&
     // A WSL distro's history is its own to clean, and reading it can boot the distro.
     !parseWslUncPath(session.filePath) &&
     // Recently written history may belong to a workspace still in use or being recreated.
     Number.isFinite(modifiedAt) &&
-    now - modifiedAt >= WORKSPACE_CLEANUP_RULE_GRACE_MS &&
-    (minModifiedAt === undefined || modifiedAt >= minModifiedAt)
-  )
+    now - modifiedAt >= WORKSPACE_CLEANUP_RULE_GRACE_MS
+    ? modifiedAt
+    : null
 }
 
 /** Scope-only listing caps its paths, so a host with many workspace directories lists in batches. */
@@ -130,28 +133,46 @@ export async function sweepDeletedWorkspaceChatHistory(
   }
   const scope = { ...deps, listed, parentIds: parents.ids }
   const sessions = deps.isEnabled() ? await listInScope(deps, parents.scopePaths) : []
-  const minTranscriptModifiedAt = deps.minTranscriptModifiedAt?.()
+  const modifiedAtByPath = new Map<string, number>()
   const transcripts = await sweepGoneWorkspaceFolderGroups(
     scope,
     // The recorded cwd only: cached scope aliases can describe an earlier symlink target.
-    sessions.flatMap((session) =>
-      session.cwd && isSweepableSession(session, deps.now, minTranscriptModifiedAt)
-        ? [{ path: session.cwd, chat: { agent: session.agent, filePath: session.filePath } }]
-        : []
-    ),
+    sessions.flatMap((session) => {
+      const modifiedAt = session.cwd ? sweepableModifiedAt(session, deps.now) : null
+      if (!session.cwd || modifiedAt === null) {
+        return []
+      }
+      modifiedAtByPath.set(session.filePath, modifiedAt)
+      return [{ path: session.cwd, chat: { agent: session.agent, filePath: session.filePath } }]
+    }),
     // Reading one transcript can take a while, so each is checked right before its own removal:
-    // the slow transcript reads first, then the cheap folder and row checks nearest the rm.
-    (key, targets, stillGone) =>
-      deps.deleteSessions(
-        targets,
+    // live policy first, then the slow transcript read, then cheap folder/row/policy checks nearest the rm.
+    (key, targets, stillGone) => {
+      const allowed = (target: ChatHistoryTarget): boolean => {
+        if (!deps.isTranscriptAllowed) {
+          return true
+        }
+        const modifiedAt = modifiedAtByPath.get(target.filePath)
+        return modifiedAt !== undefined && deps.isTranscriptAllowed(key, modifiedAt)
+      }
+      const eligible = targets.filter(allowed)
+      if (eligible.length === 0) {
+        return Promise.resolve({ deleted: 0, failed: 0, freedBytes: 0 })
+      }
+      return deps.deleteSessions(
+        eligible,
         async (target) =>
+          allowed(target) &&
           (await (
             target.agent === 'codex'
               ? isCodexRolloutStillIdleInGoneFolder
               : isChatStillIdleInGoneFolder
-          )(target.filePath, key, Date.now())) && (await stillGone()),
+          )(target.filePath, key, Date.now())) &&
+          allowed(target) &&
+          (await stillGone()),
         stillGone
       )
+    }
   )
   const { listNativeChats, forgetNativeChats, isOrcaChatsEnabled } = deps
   const nativeChats =
@@ -172,7 +193,8 @@ export async function sweepDeletedWorkspaceChatHistory(
 export function deleteChatHistoryOfDeletedWorkspaces(
   store: RuntimeStore,
   signal: AbortSignal,
-  onlyOrcaChats?: ReadonlySet<string>
+  onlyOrcaChats?: ReadonlySet<string>,
+  liveFolderKeysForSince?: (since: number) => ReadonlySet<string>
 ): Promise<ChatHistorySweepParts> {
   // One fork index for the whole sweep, in its own worker: each gone folder's batch reuses it.
   const references = createCodexRolloutHistoryReferencesClient(signal)
@@ -217,11 +239,18 @@ export function deleteChatHistoryOfDeletedWorkspaces(
       ? () => listHostNativeChats().filter((chat) => onlyOrcaChats.has(chat.sessionId))
       : listHostNativeChats,
     forgetNativeChats: forgetHostNativeChats,
-    isEnabled: () =>
-      !onlyOrcaChats && store.getSettings().deleteAgentTranscriptsWithWorkspace === true,
-    minTranscriptModifiedAt: () => {
-      const since = store.getSettings().deleteAgentTranscriptsSince
-      return typeof since === 'number' && since > 0 ? since : undefined
+    isEnabled: () => !onlyOrcaChats && isDeleteAgentTranscriptsEnabled(store.getSettings()),
+    isTranscriptAllowed: (folderKey, modifiedAt) => {
+      const settings = store.getSettings()
+      if (settings.deleteAgentTranscriptsWithWorkspace === true) {
+        return true
+      }
+      const since = settings.deleteAgentTranscriptsSince
+      return (
+        typeof since === 'number' &&
+        since > 0 &&
+        (modifiedAt >= since || (liveFolderKeysForSince?.(since).has(folderKey) ?? false))
+      )
     },
     isOrcaChatsEnabled: () => store.getSettings().deleteOrcaChatsWithWorkspace === true
   }).finally(async () => {

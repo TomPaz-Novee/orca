@@ -2,25 +2,42 @@
 export type WorkspaceChatHistorySettings = {
   /** Orca's own chats; seeded on only for new profiles, so existing users keep their choice. */
   deleteOrcaChatsWithWorkspace?: boolean
-  /** Claude Code and Codex transcripts. */
+  /** Claude Code and Codex transcripts, including already-deleted workspaces (backfill confirmed). */
   deleteAgentTranscriptsWithWorkspace?: boolean
-  /** Epoch ms cutoff when transcripts deletion was turned on without backfill; 0 or absent sweeps all. */
+  /**
+   * Epoch ms when future-only transcript deletion was enabled ("Keep old history").
+   * Stored with `deleteAgentTranscriptsWithWorkspace: false` so older builds never delete old history
+   * on downgrade; 0 or absent means not in future-only mode.
+   */
   deleteAgentTranscriptsSince?: number
   /** The older combined switch, which older builds and hosts read: kept true only while both are on. */
   deleteChatHistoryWithWorkspace?: boolean
 }
 
+/** True when transcript deletion is on, either with backfill or for workspaces deleted from now on. */
+export function isDeleteAgentTranscriptsEnabled(
+  settings: WorkspaceChatHistorySettings | null | undefined
+): boolean {
+  if (!settings) {
+    return false
+  }
+  return (
+    settings.deleteAgentTranscriptsWithWorkspace === true ||
+    (typeof settings.deleteAgentTranscriptsSince === 'number' &&
+      settings.deleteAgentTranscriptsSince > 0)
+  )
+}
+
 /**
  * The writes one settings update implies: an older client's combined switch sets both parts, and
  * the combined switch always mirrors "both on", so an older build never deletes what one part keeps.
- * Turning transcript deletion on defaults to workspaces deleted from now on (`deleteAgentTranscriptsSince`)
- * until the user explicitly confirms deleting older history (`deleteAgentTranscriptsSince: 0`).
+ * Future-only transcript deletion sets `deleteAgentTranscriptsSince > 0` while keeping
+ * `deleteAgentTranscriptsWithWorkspace: false` so downgrading never sweeps old history.
  * A write naming both parts and their mirror (a whole-settings write) keeps the parts as given.
  */
 export function chatHistoryDeletionUpdates(
   current: WorkspaceChatHistorySettings,
-  updates: WorkspaceChatHistorySettings,
-  now: number = Date.now()
+  updates: WorkspaceChatHistorySettings
 ): WorkspaceChatHistorySettings {
   const names = (key: keyof WorkspaceChatHistorySettings): boolean => key in updates
   if (
@@ -42,13 +59,28 @@ export function chatHistoryDeletionUpdates(
   const both = legacy ? updates.deleteChatHistoryWithWorkspace === true : undefined
   const orca =
     both ?? (updates.deleteOrcaChatsWithWorkspace ?? current.deleteOrcaChatsWithWorkspace) === true
-  const wasTranscriptsOn = current.deleteAgentTranscriptsWithWorkspace === true
-  const transcripts =
-    both ??
-    (updates.deleteAgentTranscriptsWithWorkspace ?? current.deleteAgentTranscriptsWithWorkspace) ===
-      true
+  const requestedSince = names('deleteAgentTranscriptsSince')
+    ? updates.deleteAgentTranscriptsSince
+    : undefined
+  const futureOnlyRequested =
+    !legacy &&
+    typeof requestedSince === 'number' &&
+    requestedSince > 0 &&
+    updates.deleteAgentTranscriptsWithWorkspace !== true
+  const transcripts = futureOnlyRequested
+    ? false
+    : (both ??
+      (updates.deleteAgentTranscriptsWithWorkspace ??
+        current.deleteAgentTranscriptsWithWorkspace) === true)
   let since: number | undefined
-  if (!transcripts) {
+  if (futureOnlyRequested) {
+    since = requestedSince
+  } else if (
+    transcripts ||
+    legacy ||
+    updates.deleteAgentTranscriptsWithWorkspace === false ||
+    requestedSince === 0
+  ) {
     if (
       (current.deleteAgentTranscriptsSince !== undefined &&
         current.deleteAgentTranscriptsSince !== 0) ||
@@ -56,10 +88,6 @@ export function chatHistoryDeletionUpdates(
     ) {
       since = 0
     }
-  } else if (names('deleteAgentTranscriptsSince')) {
-    since = updates.deleteAgentTranscriptsSince
-  } else if (!wasTranscriptsOn && !legacy) {
-    since = now
   } else if (current.deleteAgentTranscriptsSince !== undefined) {
     since = current.deleteAgentTranscriptsSince
   }

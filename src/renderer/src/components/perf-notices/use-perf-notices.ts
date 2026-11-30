@@ -18,6 +18,7 @@ import {
 } from '../../../../shared/diagnostics/perf-notice-signals'
 import { HIDDEN_TAB_MIN } from './perf-notice-rules'
 import type { CodexHistoryDiskUsage } from '../../../../shared/workspace-cleanup/codex-history-disk-usage'
+import { isDeleteAgentTranscriptsEnabled } from '../../../../shared/settings/workspace-chat-history-settings'
 import { memorySaverHours, showPerfNotice, type PerfNotice } from './perf-notice-toast'
 
 const MINUTE = 60_000
@@ -38,7 +39,7 @@ function stillApplies(notice: PerfNotice): boolean {
     case 'hidden-browser-tabs':
       return settings?.browserGuestWorktreeRetentionBudget === false
     case 'codex-history':
-      return settings?.deleteAgentTranscriptsWithWorkspace !== true
+      return !isDeleteAgentTranscriptsEnabled(settings)
     case 'disk-almost-full':
       return true
   }
@@ -81,7 +82,7 @@ async function nextNotice(
   // budget can't bound it; the setting stays in Settings, but nothing walks history unasked.
   if (
     !isWindowsDesktopClient() &&
-    useAppStore.getState().settings?.deleteAgentTranscriptsWithWorkspace !== true &&
+    !isDeleteAgentTranscriptsEnabled(useAppStore.getState().settings) &&
     mayShow('codex-history', now)
   ) {
     // Why: main keeps a large reading for an hour, so a busy user's next chance needs no new walk.
