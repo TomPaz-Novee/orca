@@ -16,6 +16,37 @@ export type PaletteLayout = {
   topMin: number
 }
 
+export type PaletteSizes = Pick<
+  PaletteLayout,
+  'boundsWidth' | 'boundsHeight' | 'paletteWidth' | 'paletteHeight'
+>
+
+export function measurePaletteSizes(bounds: HTMLElement, palette: HTMLElement): PaletteSizes {
+  return {
+    boundsWidth: bounds.clientWidth,
+    // Shortened so every vertical limit keeps the larger bottom gap; the hint above it still has room.
+    boundsHeight: Math.max(
+      0,
+      bounds.clientHeight - (PALETTE_BOTTOM_INSET_PX - PALETTE_EDGE_INSET_PX)
+    ),
+    paletteWidth: palette.offsetWidth,
+    paletteHeight: palette.offsetHeight
+  }
+}
+
+export function effectivePaletteBoundsHeight(rawBoundsHeight: number, bottomInset: number): number {
+  return Math.max(0, rawBoundsHeight - Math.max(0, bottomInset - PALETTE_BOTTOM_INSET_PX))
+}
+
+export function samePaletteSizes(a: PaletteSizes, b: PaletteSizes): boolean {
+  return (
+    a.boundsWidth === b.boundsWidth &&
+    a.boundsHeight === b.boundsHeight &&
+    a.paletteWidth === b.paletteWidth &&
+    a.paletteHeight === b.paletteHeight
+  )
+}
+
 export function samePaletteLayout(a: PaletteLayout, b: PaletteLayout): boolean {
   return (
     a.boundsWidth === b.boundsWidth &&
@@ -37,7 +68,7 @@ export const PALETTE_BOTTOM_INSET_PX = 20
 const KEY_STEP = 0.05
 const KEY_STEP_LARGE = 0.25
 const PALETTE_HINT_GAP_PX = 8
-const PALETTE_TOOLTIP_OFFSET_PX = 6
+export const PALETTE_TOOLTIP_OFFSET_PX = 6
 /** A one-line hint's height, until the rendered hint is measured. */
 export const PALETTE_HINT_LINE_PX = 24
 /** Releasing this close to the horizontal centre (as a fraction of travel) snaps back to centre. */
@@ -239,9 +270,10 @@ export type PaletteDragStart = {
 export function paletteDragRest(
   start: PaletteDragStart,
   released: { left: number | null; top: number | null } | null,
-  topMin: number
+  topMin: number,
+  boundsHeight: number = start.boundsHeight
 ): { left: number; top: number; save: AnnotatePalettePosition | null; snapped: boolean } {
-  const { boundsWidth, boundsHeight, paletteWidth, paletteHeight, saved } = start
+  const { boundsWidth, paletteWidth, paletteHeight, saved } = start
   // An axis with no room to move is out of the drag whatever the pointer does: snapping or saving it would replace
   // the place it is kept for (a wider page later) with where the palette is pinned now.
   const canMoveX = boundsWidth - paletteWidth - PALETTE_EDGE_INSET_PX * 2 > 0
@@ -261,12 +293,12 @@ export function paletteDragRest(
       : x === rawX
         ? releasedLeft
         : paletteOffsetForRatio(x, boundsWidth, paletteWidth)
-  // An unmoved top stays put, unless a find bar opened or closed meanwhile: then the saved height goes against the
-  // new limit.
+  // An unmoved top stays put, unless a top or bottom bar changed its limits meanwhile: then the saved height goes
+  // against the new limits.
   const top =
     releasedTop !== null
       ? clampPaletteOffset(releasedTop, boundsHeight, paletteHeight, topMin)
-      : topMin === start.topMin
+      : topMin === start.topMin && boundsHeight === start.boundsHeight
         ? start.top
         : clampPaletteOffset(
             paletteOffsetForRatio(saved.y, boundsHeight, paletteHeight, topMin),

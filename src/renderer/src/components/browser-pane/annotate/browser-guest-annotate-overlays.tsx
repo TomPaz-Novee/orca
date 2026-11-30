@@ -80,6 +80,18 @@ export function BrowserGuestAnnotateOverlays({
   const t = useTranslate()
   const [drawSlot, setDrawSlot] = useState<HTMLElement | null>(null)
   const [drawDensity, setDrawDensity] = useState<MarkupPaletteDensity>('full')
+  const [drawPopupPlacement, setDrawPopupPlacement] = useState<{
+    side: 'top' | 'bottom'
+    offset: number
+  }>({ side: 'top', offset: 6 })
+  const handleDrawPopupPlacementChange = useCallback(
+    (next: { side: 'top' | 'bottom'; offset: number }) => {
+      setDrawPopupPlacement((prev) =>
+        prev.side === next.side && prev.offset === next.offset ? prev : next
+      )
+    },
+    []
+  )
   const [notesRevealSignal, setNotesRevealSignal] = useState(0)
   const [notesOpen, setNotesOpen] = useState(false)
   const notesPlacement = useNotesTrayPlacement(containerRef, notesOpen)
@@ -224,10 +236,12 @@ export function BrowserGuestAnnotateOverlays({
           hintKeepsWhenCompact={paletteHint.keepWhenCompact === true}
           annotateActions={
             browserAnnotations.length > 0
-              ? (short) => (
+              ? (short, popupSide, tooltipOffset) => (
                   <BrowserAnnotatePaletteNotes
                     count={browserAnnotations.length}
                     short={short}
+                    popupSide={popupSide}
+                    tooltipOffset={tooltipOffset}
                     notesOpen={notesOpen}
                     onShowNotes={() => {
                       if (notesOpen) {
@@ -280,6 +294,7 @@ export function BrowserGuestAnnotateOverlays({
           }}
           onDrawSlotChange={setDrawSlot}
           onDrawDensityChange={setDrawDensity}
+          onDrawPopupPlacementChange={handleDrawPopupPlacementChange}
         />
       ) : null}
       {markup?.isActive && markup.baseImage && markupTarget && toolSwitch
@@ -295,6 +310,8 @@ export function BrowserGuestAnnotateOverlays({
               paletteSlot={drawSlot}
               ownerPageId={toolSwitch.toolTargetId}
               paletteDensity={drawDensity}
+              palettePopupSide={drawPopupPlacement.side}
+              paletteTooltipOffset={drawPopupPlacement.offset}
               initialShapes={toolSwitch.restoredShapes}
               onShapesChange={toolSwitch.reportShapes}
             />,

@@ -69,13 +69,16 @@ function keepClearOf(element: HTMLElement): () => void {
     registration.watch(registration.column)
     measure()
   })
+  const moved = new MutationObserver(measure)
   const registration: Registration = {
     column: null,
     watch: (column) => {
       registration.column = column
       resized.disconnect()
       added.disconnect()
+      moved.disconnect()
       resized.observe(element)
+      moved.observe(element, { attributes: true, attributeFilter: ['style'] })
       if (column) {
         for (const box of [column, ...column.children]) {
           resized.observe(box)
@@ -90,6 +93,7 @@ function keepClearOf(element: HTMLElement): () => void {
   return () => {
     resized.disconnect()
     added.disconnect()
+    moved.disconnect()
     elements.delete(element)
     if (elements.size === 0) {
       window.removeEventListener('resize', measure)

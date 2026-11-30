@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from 'react'
 
 // One app-wide position: people slide the palette off their own site's header, which sits in the same place on every page.
-const STORAGE_KEY = 'orca.browser.annotate-palette-position'
+export const ANNOTATE_PALETTE_POSITION_STORAGE_KEY = 'orca.browser.annotate-palette-position-v2'
+export const LEGACY_ANNOTATE_PALETTE_POSITION_STORAGE_KEY = 'orca.browser.annotate-palette-position'
 
 /** Each axis is a 0–1 fraction of the palette's free travel in the page area. */
 export type AnnotatePalettePosition = { x: number; y: number }
@@ -18,7 +19,7 @@ function clampUnit(value: unknown, fallback: number): number {
     : fallback
 }
 
-/** Parses a stored value; a bare number is the earlier horizontal-only position. */
+/** Parses a stored value; a bare number is the earlier horizontal-only position mapped to the bottom default. */
 export function parseAnnotatePalettePosition(raw: string | null): AnnotatePalettePosition {
   if (raw === null) {
     return DEFAULT_ANNOTATE_PALETTE_POSITION
@@ -30,7 +31,10 @@ export function parseAnnotatePalettePosition(raw: string | null): AnnotatePalett
     return DEFAULT_ANNOTATE_PALETTE_POSITION
   }
   if (typeof parsed === 'number') {
-    return { x: clampUnit(parsed, DEFAULT_ANNOTATE_PALETTE_POSITION.x), y: 0 }
+    return {
+      x: clampUnit(parsed, DEFAULT_ANNOTATE_PALETTE_POSITION.x),
+      y: DEFAULT_ANNOTATE_PALETTE_POSITION.y
+    }
   }
   if (typeof parsed !== 'object' || parsed === null) {
     return DEFAULT_ANNOTATE_PALETTE_POSITION
@@ -41,9 +45,29 @@ export function parseAnnotatePalettePosition(raw: string | null): AnnotatePalett
   }
 }
 
+/** Maps a pre-bottom saved top position (y=0 or bare horizontal number) to the bottom default, keeping x. */
+export function migrateLegacyAnnotatePalettePosition(raw: string | null): AnnotatePalettePosition {
+  const parsed = parseAnnotatePalettePosition(raw)
+  return parsed.y === 0 ? { x: parsed.x, y: DEFAULT_ANNOTATE_PALETTE_POSITION.y } : parsed
+}
+
 function readStoredPosition(): AnnotatePalettePosition {
   try {
-    return parseAnnotatePalettePosition(window.localStorage.getItem(STORAGE_KEY))
+    const raw = window.localStorage.getItem(ANNOTATE_PALETTE_POSITION_STORAGE_KEY)
+    if (raw !== null) {
+      return parseAnnotatePalettePosition(raw)
+    }
+    const legacyRaw = window.localStorage.getItem(LEGACY_ANNOTATE_PALETTE_POSITION_STORAGE_KEY)
+    if (legacyRaw === null) {
+      return DEFAULT_ANNOTATE_PALETTE_POSITION
+    }
+    const migrated = migrateLegacyAnnotatePalettePosition(legacyRaw)
+    try {
+      window.localStorage.setItem(ANNOTATE_PALETTE_POSITION_STORAGE_KEY, JSON.stringify(migrated))
+    } catch {
+      // Storage write can fail in restricted environments; still return the migrated position.
+    }
+    return migrated
   } catch {
     return DEFAULT_ANNOTATE_PALETTE_POSITION
   }
@@ -54,15 +78,31 @@ export function getAnnotatePalettePosition(): AnnotatePalettePosition {
   return cachedPosition
 }
 
+/** Re-reads the stored position (including one-time legacy migration), notifying subscribers if it changed. */
+export function reloadAnnotatePalettePosition(): AnnotatePalettePosition {
+  const prev = cachedPosition
+  cachedPosition = null
+  const next = getAnnotatePalettePosition()
+  if (!prev || prev.x !== next.x || prev.y !== next.y) {
+    for (const listener of listeners) {
+      listener()
+    }
+  }
+  return next
+}
+
 export function setAnnotatePalettePosition(position: AnnotatePalettePosition): void {
-  const next = { x: clampUnit(position.x, 0.5), y: clampUnit(position.y, 0) }
+  const next = {
+    x: clampUnit(position.x, DEFAULT_ANNOTATE_PALETTE_POSITION.x),
+    y: clampUnit(position.y, DEFAULT_ANNOTATE_PALETTE_POSITION.y)
+  }
   const current = getAnnotatePalettePosition()
   if (next.x === current.x && next.y === current.y) {
     return
   }
   cachedPosition = next
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
+    window.localStorage.setItem(ANNOTATE_PALETTE_POSITION_STORAGE_KEY, JSON.stringify(next))
   } catch {
     // Storage can be unavailable; the position still holds for this session.
   }

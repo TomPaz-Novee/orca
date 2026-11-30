@@ -19,6 +19,7 @@ import {
 } from '../drawing/markup-drawing-model'
 import { markupToolItems, type MarkupToolbarProps } from '../markup-tools/MarkupToolbar'
 import { useAnnotatePalettePopupSide } from './annotate-palette-position-store'
+import { PALETTE_TOOLTIP_OFFSET_PX } from './palette-placement'
 
 /** Kept in the row; the rest of the drawing tools sit in the ⋯ menu so the palette stays one line. */
 const ROW_TOOLS: readonly MarkupTool[] = ['pen', 'highlight', 'arrow', 'rect']
@@ -30,15 +31,20 @@ function PaletteIconButton({
   pressed,
   disabled,
   onClick,
+  popupSide,
+  tooltipOffset = PALETTE_TOOLTIP_OFFSET_PX,
   children
 }: {
   label: string
   pressed?: boolean
   disabled?: boolean
   onClick: () => void
+  popupSide?: 'top' | 'bottom'
+  tooltipOffset?: number
   children: React.ReactNode
 }): React.JSX.Element {
-  const popupSide = useAnnotatePalettePopupSide()
+  const fallbackPopupSide = useAnnotatePalettePopupSide()
+  const side = popupSide ?? fallbackPopupSide
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -55,7 +61,7 @@ function PaletteIconButton({
           {children}
         </Button>
       </TooltipTrigger>
-      <TooltipContent data-annotate-palette-tooltip="" side={popupSide} sideOffset={6}>
+      <TooltipContent data-annotate-palette-tooltip="" side={side} sideOffset={tooltipOffset}>
         {label}
       </TooltipContent>
     </Tooltip>
@@ -81,14 +87,20 @@ export function MarkupPaletteTools({
   onRedo,
   onClear,
   canClear = canUndo || canRedo,
-  density = 'full'
+  density = 'full',
+  popupSide,
+  tooltipOffset = PALETTE_TOOLTIP_OFFSET_PX
 }: MarkupToolbarProps & {
   density?: MarkupPaletteDensity
   /** False on an empty canvas: there is nothing to clear, even with redo history. */
   canClear?: boolean
+  popupSide?: 'top' | 'bottom'
+  tooltipOffset?: number
 }): React.JSX.Element {
   const t = useTranslate()
-  const popupSide = useAnnotatePalettePopupSide()
+  const fallbackPopupSide = useAnnotatePalettePopupSide()
+  const side = popupSide ?? fallbackPopupSide
+  const menuOffset = tooltipOffset > PALETTE_TOOLTIP_OFFSET_PX ? tooltipOffset : 4
   const items = markupToolItems(t)
   const compact = density === 'compact'
   const full = density === 'full'
@@ -115,6 +127,8 @@ export function MarkupPaletteTools({
           label={item.label}
           pressed={tool === item.kind}
           onClick={() => onToolChange(item.kind)}
+          popupSide={side}
+          tooltipOffset={tooltipOffset}
         >
           <item.icon className="size-3.5" />
         </PaletteIconButton>
@@ -129,11 +143,11 @@ export function MarkupPaletteTools({
                 </Button>
               </DropdownMenuTrigger>
             </TooltipTrigger>
-            <TooltipContent data-annotate-palette-tooltip="" side={popupSide} sideOffset={6}>
+            <TooltipContent data-annotate-palette-tooltip="" side={side} sideOffset={tooltipOffset}>
               {moreLabel}
             </TooltipContent>
           </Tooltip>
-          <DropdownMenuContent align="start" side={popupSide}>
+          <DropdownMenuContent align="start" side={side} sideOffset={menuOffset}>
             {menuItems.map((item) => (
               <DropdownMenuItem key={item.kind} onSelect={() => onToolChange(item.kind)}>
                 <item.icon className="size-3.5" />
@@ -171,11 +185,11 @@ export function MarkupPaletteTools({
               </Button>
             </PopoverTrigger>
           </TooltipTrigger>
-          <TooltipContent data-annotate-palette-tooltip="" side={popupSide} sideOffset={6}>
+          <TooltipContent data-annotate-palette-tooltip="" side={side} sideOffset={tooltipOffset}>
             {styleLabel}
           </TooltipContent>
         </Tooltip>
-        <PopoverContent side={popupSide} align="start" className="w-auto">
+        <PopoverContent side={side} sideOffset={menuOffset} align="start" className="w-auto">
           <div className="flex flex-wrap gap-1">
             {MARKUP_COLORS.map((swatch) => (
               <button
@@ -226,11 +240,11 @@ export function MarkupPaletteTools({
                 </Button>
               </PopoverTrigger>
             </TooltipTrigger>
-            <TooltipContent data-annotate-palette-tooltip="" side={popupSide} sideOffset={6}>
+            <TooltipContent data-annotate-palette-tooltip="" side={side} sideOffset={tooltipOffset}>
               {fontSizeLabel}
             </TooltipContent>
           </Tooltip>
-          <PopoverContent side={popupSide} align="start" className="w-auto">
+          <PopoverContent side={side} sideOffset={menuOffset} align="start" className="w-auto">
             <div className="flex items-center gap-1">
               {MARKUP_FONT_SIZES.map((size) => (
                 <button
@@ -262,6 +276,8 @@ export function MarkupPaletteTools({
           label={t('auto.components.browser-pane.markup.undo', 'Undo')}
           disabled={!canUndo}
           onClick={onUndo}
+          popupSide={side}
+          tooltipOffset={tooltipOffset}
         >
           <Undo2 className="size-3.5" />
         </PaletteIconButton>
@@ -272,6 +288,8 @@ export function MarkupPaletteTools({
             label={t('auto.components.browser-pane.markup.redo', 'Redo')}
             disabled={!canRedo}
             onClick={onRedo}
+            popupSide={side}
+            tooltipOffset={tooltipOffset}
           >
             <Redo2 className="size-3.5" />
           </PaletteIconButton>
@@ -279,6 +297,8 @@ export function MarkupPaletteTools({
             label={t('auto.components.browser-pane.markup.clear', 'Clear all')}
             disabled={!canClear}
             onClick={onClear}
+            popupSide={side}
+            tooltipOffset={tooltipOffset}
           >
             <Trash2 className="size-3.5" />
           </PaletteIconButton>
